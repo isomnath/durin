@@ -1,0 +1,11 @@
+# VictoriaMetrics speaks the Prometheus query API. The fixed uid lets durin.json in the
+# grafana-dashboards ConfigMap refer to this datasource.
+apiVersion: 1
+datasources:
+  - name: VictoriaMetrics
+    uid: victoriametrics
+    type: prometheus
+    access: proxy
+    url: http://victoriametrics.durin-obs.svc.cluster.local:8428
+    isDefault: true
+    editable: false

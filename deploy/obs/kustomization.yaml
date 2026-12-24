@@ -1,0 +1,32 @@
+# Entry point for the observability stack.
+# infra applies it with: kubectl --context kind-durin apply -k deploy/obs
+# No Namespace objects (infra creates durin-obs) and no Secrets here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: durin-obs
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: durin
+    includeSelectors: false
+
+resources:
+  - victoriametrics/serviceaccount.yaml
+  - victoriametrics/deployment.yaml
+  - victoriametrics/service.yaml
+  - grafana/serviceaccount.yaml
+  - grafana/dashboards-configmap.yaml
+  - grafana/deployment.yaml
+  - grafana/service.yaml
+
+configMapGenerator:
+  - name: victoriametrics-scrape
+    files:
+      - scrape.yaml=victoriametrics/scrape.yaml
+  - name: grafana-datasources
+    files:
+      - victoriametrics.yaml=grafana/datasource.yaml
+  - name: grafana-dashboard-providers
+    files:
+      - durin.yaml=grafana/dashboard-provider.yaml

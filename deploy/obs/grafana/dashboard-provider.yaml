@@ -1,0 +1,12 @@
+# Loads every dashboard JSON mounted at /var/lib/grafana/dashboards.
+# durin.json lives in the grafana-dashboards ConfigMap (dashboards-configmap.yaml).
+apiVersion: 1
+providers:
+  - name: durin
+    folder: Durin
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
