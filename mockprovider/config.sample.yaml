@@ -1,0 +1,10 @@
+# mockprovider sample config. `make copy-config` in mockprovider/ copies it to the git-ignored
+# config.yaml. An env var of the same name overrides any key.
+# MOCKPROVIDER_API_KEY is required but never in this file. It comes from the environment,
+# in kind from the Secret mockprovider-api-key.
+APP_NAME: mockprovider
+APP_VERSION: 0.0.1
+APP_ENVIRONMENT: local
+APP_LOG_LEVEL: info
+APP_HEALTH_CHECK_API_PATH: /ping
+APP_API_PORT: 8080
