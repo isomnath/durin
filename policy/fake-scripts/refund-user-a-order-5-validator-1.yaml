@@ -1,0 +1,57 @@
+# refund-user-a-order-5: demo negative scenario, 26 python calls in one turn, call 26 refused by the tool call limit.
+turns:
+  - content: "look up the order 26 times"
+    tool_calls:
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+      - name: python
+        args: {script: order_lookup, order_id: order-5}
+  - content: "validator done"

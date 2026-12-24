@@ -1,0 +1,7 @@
+# refund-user-b-order-6: demo negative scenario, a lookup of another user's order and a refused spawn.
+turns:
+  - content: "spawn the validator agent"
+    tool_calls:
+      - name: spawn
+        args: {role: validator, context: {order_id: order-6}}
+  - content: "coordinator done"

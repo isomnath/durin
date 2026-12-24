@@ -1,0 +1,8 @@
+# refund-user-a-order-4: demo negative scenario, a looping validator that the token budget cuts off.
+repeat_last: true
+turns:
+  - content: "look up the order again"
+    tool_calls:
+      - name: python
+        args: {script: order_lookup, order_id: order-4}
+    usage: {tokens_in: 300, tokens_out: 200}
