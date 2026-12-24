@@ -1,0 +1,39 @@
+# Istio install for the kind cluster durin (owner: infra).
+# Input to `istioctl install --context kind-durin -f deploy/istio/istio-operator.yaml` only.
+# Never kubectl-apply it (no operator, so no IstioOperator CRD in the cluster).
+# - minimal profile: istiod only, no gateways.
+# - native sidecars: istio-proxy runs as an init container with restartPolicy Always,
+#   so short-lived agent pods exit cleanly when their main container ends.
+# - small resources, sized for a laptop.
+apiVersion: install.istio.io/v1alpha1
+kind: IstioOperator
+metadata:
+  name: durin
+  namespace: istio-system
+spec:
+  profile: minimal
+  components:
+    pilot:
+      k8s:
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: "1"
+            memory: 1Gi
+  values:
+    pilot:
+      autoscaleEnabled: false
+      replicaCount: 1
+      env:
+        ENABLE_NATIVE_SIDECARS: "true"
+    global:
+      proxy:
+        resources:
+          requests:
+            cpu: 10m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi

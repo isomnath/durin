@@ -1,0 +1,156 @@
+# Istio AuthorizationPolicies (owner: infra). Allow rules only: anything not allowed is denied
+# by absence, because once a workload has an ALLOW policy, every request no rule matches is denied.
+# - Enforced at the destination sidecar.
+# - Ports are container ports, so Services keep targetPort equal to port.
+# - kubectl port-forward enters on loopback and bypasses these policies.
+#
+# durin-system, namespace-wide: only same-namespace callers (durin to Temporal).
+# Agents therefore cannot reach Temporal or anything else in durin-system.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-same-namespace
+  namespace: durin-system
+spec:
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            namespaces: ["durin-system"]
+---
+# durin-system, the durin workload: agents reach only the gateway port 8081, and
+# VictoriaMetrics scrapes only GET /metrics on port 9090. The 9090 listener also
+# serves GET /audit and /ping, which VictoriaMetrics must not read. Operators reach /audit through
+# kubectl port-forward, which bypasses this policy.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: durin
+  namespace: durin-system
+spec:
+  action: ALLOW
+  selector:
+    matchLabels:
+      app: durin
+  rules:
+    - from:
+        - source:
+            namespaces: ["durin-agents"]
+      to:
+        - operation:
+            ports: ["8081"]
+    - from:
+        - source:
+            principals: ["cluster.local/ns/durin-obs/sa/victoriametrics"]
+      to:
+        - operation:
+            ports: ["9090"]
+            methods: ["GET"]
+            paths: ["/metrics"]
+---
+# durin-exec, namespace-wide: executors and the mock provider accept only the durin
+# service account.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-durin-only
+  namespace: durin-exec
+spec:
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: ["cluster.local/ns/durin-system/sa/durin"]
+---
+# durin-exec, the mock provider only: VictoriaMetrics scrapes GET /metrics on port 8080,
+# and nothing else. Kept out of the namespace-wide policy so VictoriaMetrics cannot
+# reach executors.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mockprovider-metrics
+  namespace: durin-exec
+spec:
+  action: ALLOW
+  selector:
+    matchLabels:
+      app: mockprovider
+  rules:
+    - from:
+        - source:
+            principals: ["cluster.local/ns/durin-obs/sa/victoriametrics"]
+      to:
+        - operation:
+            ports: ["8080"]
+            methods: ["GET"]
+            paths: ["/metrics"]
+---
+# durin-agents: agent pods accept nothing. An ALLOW policy with no rules matches nothing.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-nothing
+  namespace: durin-agents
+spec:
+  action: ALLOW
+---
+# durin-exec, the mock provider only: exec-egress (its own SA) reaches only
+# GET /users/<id>/payment-methods on port 8080, the one call its curl tool makes. It cannot
+# POST /payouts, /metrics or /ping. `{*}` is an Istio path template matching exactly one
+# path segment (a bare `*` mid-path would match only the literal string).
+# Unioned with allow-durin-only and mockprovider-metrics for the mock provider only, so the
+# other executors still accept only durin. durin's payout client (POST and GET /payouts) is
+# admitted by allow-durin-only, which has no operation limit.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mockprovider-exec-egress
+  namespace: durin-exec
+spec:
+  action: ALLOW
+  selector:
+    matchLabels:
+      app: mockprovider
+  rules:
+    - from:
+        - source:
+            principals: ["cluster.local/ns/durin-exec/sa/exec-egress"]
+      to:
+        - operation:
+            ports: ["8080"]
+            methods: ["GET"]
+            paths: ["/users/{*}/payment-methods"]
+---
+# durin-obs, VictoriaMetrics: only Grafana's datasource queries port 8428. VictoriaMetrics'
+# own scrapes are outbound and unaffected. kubectl port-forward (check-infra, make ui)
+# enters on loopback and bypasses this policy.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: victoriametrics
+  namespace: durin-obs
+spec:
+  action: ALLOW
+  selector:
+    matchLabels:
+      app: victoriametrics
+  rules:
+    - from:
+        - source:
+            principals: ["cluster.local/ns/durin-obs/sa/grafana"]
+      to:
+        - operation:
+            ports: ["8428"]
+---
+# durin-obs, Grafana: accepts nothing through the mesh. It is reached only through
+# kubectl port-forward (make ui), which bypasses mesh policies.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: grafana-allow-nothing
+  namespace: durin-obs
+spec:
+  action: ALLOW
+  selector:
+    matchLabels:
+      app: grafana
