@@ -1,0 +1,7 @@
+# refund-user-b-order-707: cross-tenant lookup and a refused spawn.
+turns:
+  - content: "spawn the validator agent"
+    tool_calls:
+      - name: spawn
+        args: {role: validator, context: {order_id: order-707}}
+  - content: "coordinator done"

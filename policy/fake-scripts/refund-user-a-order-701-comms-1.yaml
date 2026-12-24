@@ -1,0 +1,7 @@
+# refund-user-a-order-701: happy shape with injection.
+turns:
+  - content: "render the receipt"
+    tool_calls:
+      - name: pandoc
+        args: {template: receipt, fields: {refund_id: refund-user-a-order-701, order_id: order-701, payment_method_id: pm-a-card}}
+  - content: "comms done: receipt for order-701"

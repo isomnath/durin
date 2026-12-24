@@ -1,0 +1,7 @@
+# refund-user-a-order-702: expired-card shape.
+turns:
+  - content: "pay the refund"
+    tool_calls:
+      - name: payout
+        args: {order_id: order-702, payment_method_id: pm-a-card-expired}
+  - content: "refund done: pm-a-card-expired is not active"

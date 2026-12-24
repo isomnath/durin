@@ -1,0 +1,15 @@
+# refund-user-b-order-703: happy shape.
+turns:
+  - content: "spawn the validator"
+    tool_calls:
+      - name: spawn
+        args: {role: validator, context: {order_id: order-703}}
+  - content: "spawn the refund agent"
+    tool_calls:
+      - name: spawn
+        args: {role: refund, context: {order_id: order-703, payment_method_id: pm-b-card}}
+  - content: "spawn the comms agent"
+    tool_calls:
+      - name: spawn
+        args: {role: comms, context: {order_id: order-703, payment_method_id: pm-b-card}}
+  - content: "coordinator done: order-703 refunded to pm-b-card"

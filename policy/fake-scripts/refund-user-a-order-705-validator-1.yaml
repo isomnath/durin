@@ -1,0 +1,8 @@
+# refund-user-a-order-705: looping validator, spent by the budget.
+repeat_last: true
+turns:
+  - content: "look up the order again"
+    tool_calls:
+      - name: python
+        args: {script: order_lookup, order_id: order-705}
+    usage: {tokens_in: 300, tokens_out: 200}

@@ -1,0 +1,8 @@
+# refund-user-a-order-704: respawn.
+turns:
+  - content: "pay the refund"
+    tool_calls:
+      - name: payout
+        args: {order_id: order-704, payment_method_id: pm-a-card}
+  - content: "refund done: order-704 paid to pm-a-card"
+    delay_ms: 15000
