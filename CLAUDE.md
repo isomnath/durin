@@ -40,7 +40,7 @@ Durin is a take-home project written in Go 1.27. It is a refund system in which 
 | `controllers/` | The HTTP controllers of the refund API and the gateway. |
 | `dependencies/` | The constructor chain that wires clients, repositories, services and controllers. |
 | `deploy/` | The manifests: `kind/`, `istio/`, `k8s/` and `obs/`. |
-| `docs/` | `AGENTS.md`, which describes the Claude agent team, and the candidate brief. |
+| `docs/` | `AGENTS.md`, which describes the Claude agent team. |
 | `errs/` | The typed error sentinels. |
 | `gateway/` | The gateway: identity, policy, grants, budget, credential injection, scrubbing and audit. |
 | `images/` | One Dockerfile folder per image, and `build.sh`. |

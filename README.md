@@ -20,9 +20,9 @@ Read these in order. Each one is short.
 
 The slice is the tool call gateway. The property it claims is this: an agent pod holds no provider key, it can reach only the gateway, a call it was not granted is denied and audited, and every JSON tool result passes the drop scrub, which removes records of another user. Plain text output gets redaction only.
 
-## Scope and time
+## Scope
 
-The candidate brief in [docs/](docs) asks for a design, a proof of concept and a README, with a budget of 6 to 8 hours.
+The candidate brief asks for a design, a proof of concept and a README.
 
 - The design is [DESIGN.md](DESIGN.md). Its prose is at most 2000 words.
 - The proof of concept is one vertical slice, the tool call gateway, with the agent runtime, the sandboxed executors and the refund workflow that it needs in order to be exercised end to end.
