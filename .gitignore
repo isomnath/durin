@@ -1,0 +1,35 @@
+# Build output and binaries (anchored so cmd/durin/ and .claude/agents/ stay tracked)
+out/
+/durin
+/agent
+/execd
+/mockprovider/mockprovider
+*.exe
+*.so
+*.dylib
+*.docx
+
+# Test binaries and coverage
+*.test
+*.out
+coverage.out
+
+# Real config and secrets (only config.sample.yaml and secrets.example.yaml are committed)
+config.yaml
+secrets.yaml
+.env
+.env.*
+kubeconfig
+*.kubeconfig
+
+# Local volume folders that kind mounts
+.local/
+
+# Tooling
+node_modules/
+docs/workflow-log.jsonl
+.claude/worktrees/
+
+# IDE
+.idea/
+.vscode/
