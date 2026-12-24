@@ -1,0 +1,58 @@
+# Example policy file, valid against api/policy.schema.json.
+# Grants sit under roles. bash and node are listed but granted to no role.
+# max_spawns caps how many children of that role one workflow may spawn.
+version: 1
+default_max_tool_calls: 25
+tools:
+  python:
+    executor: exec-scripts
+  jq:
+    executor: exec-cli
+  pandoc:
+    executor: exec-cli
+  curl:
+    executor: exec-egress
+  payout:
+    executor: gateway
+  bash:
+    executor: exec-cli
+  node:
+    executor: exec-scripts
+roles:
+  coordinator:
+    tier: large
+    token_budget: 20000
+    tools: []
+    may_spawn: [validator, refund, comms, resolution]
+  validator:
+    tier: small
+    token_budget: 4000
+    tools: [python]
+    may_spawn: []
+    max_spawns: 2
+  refund:
+    tier: small
+    token_budget: 4000
+    tools: [payout]
+    may_spawn: []
+    max_spawns: 2
+  comms:
+    tier: small
+    token_budget: 4000
+    tools: [pandoc]
+    may_spawn: []
+    max_spawns: 2
+  resolution:
+    tier: large
+    token_budget: 8000
+    tools: [jq, curl]
+    may_spawn: []
+    max_spawns: 1
+    max_tool_calls: 10
+    grant_ttl_seconds: 300
+    ends_on: refund_settled
+tenants:
+  acme:
+    users: [user-a]
+  globex:
+    users: [user-b]

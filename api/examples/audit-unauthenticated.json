@@ -1,0 +1,15 @@
+{
+  "ts": "2026-12-19T21:00:11Z",
+  "audit_id": "aud-000027",
+  "workflow_id": "unknown",
+  "agent_id": "unknown",
+  "role": "unknown",
+  "tenant": "unknown",
+  "user": "unknown",
+  "kind": "tool",
+  "target": "payout",
+  "decision": "deny",
+  "reason": "unauthenticated",
+  "tokens_in": 0,
+  "tokens_out": 0
+}

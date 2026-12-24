@@ -1,0 +1,15 @@
+{
+  "ts": "2026-12-19T21:00:02Z",
+  "audit_id": "aud-000002",
+  "workflow_id": "refund-user-a-order-1",
+  "agent_id": "refund-user-a-order-1-validator-1",
+  "role": "validator",
+  "tenant": "acme",
+  "user": "user-a",
+  "kind": "tool",
+  "target": "payout",
+  "decision": "deny",
+  "reason": "not_granted",
+  "tokens_in": 0,
+  "tokens_out": 0
+}

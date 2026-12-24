@@ -1,0 +1,15 @@
+{
+  "ts": "2026-12-19T21:00:09Z",
+  "audit_id": "aud-000026",
+  "workflow_id": "refund-user-a-order-2",
+  "agent_id": "refund-user-a-order-2-resolution-1",
+  "role": "resolution",
+  "tenant": "acme",
+  "user": "user-a",
+  "kind": "tool",
+  "target": "curl",
+  "decision": "deny",
+  "reason": "tool_call_limit",
+  "tokens_in": 0,
+  "tokens_out": 0
+}
