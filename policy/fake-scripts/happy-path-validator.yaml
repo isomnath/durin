@@ -1,0 +1,8 @@
+# Pattern script: the happy path validator of every swarm refund.
+match_agent: '^refund-user-(?P<user>s[0-9]{3})-order-(?P<order>1[0-9]{3})-validator-1$'
+turns:
+  - content: "look up the order"
+    tool_calls:
+      - name: python
+        args: {script: order_lookup, order_id: "order-${order}"}
+  - content: "validator done: order-${order} is valid"

@@ -1,0 +1,17 @@
+# Pattern script: the happy path for every swarm refund (users user-s001 to user-s100, orders
+# order-1001 to order-1200). The placeholders come from the agent ID through match_agent.
+match_agent: '^refund-user-(?P<user>s[0-9]{3})-order-(?P<order>1[0-9]{3})-coordinator$'
+turns:
+  - content: "spawn the validator"
+    tool_calls:
+      - name: spawn
+        args: {role: validator, context: {order_id: "order-${order}"}}
+  - content: "spawn the refund agent"
+    tool_calls:
+      - name: spawn
+        args: {role: refund, context: {order_id: "order-${order}", payment_method_id: "pm-${user}-card"}}
+  - content: "spawn the comms agent"
+    tool_calls:
+      - name: spawn
+        args: {role: comms, context: {order_id: "order-${order}", payment_method_id: "pm-${user}-card"}}
+  - content: "coordinator done: order-${order} refunded to pm-${user}-card"

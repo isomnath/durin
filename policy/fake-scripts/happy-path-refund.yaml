@@ -1,0 +1,8 @@
+# Pattern script: the happy path refund agent of every swarm refund.
+match_agent: '^refund-user-(?P<user>s[0-9]{3})-order-(?P<order>1[0-9]{3})-refund-1$'
+turns:
+  - content: "pay the refund"
+    tool_calls:
+      - name: payout
+        args: {order_id: "order-${order}", payment_method_id: "pm-${user}-card"}
+  - content: "refund done: order-${order} paid to pm-${user}-card"
