@@ -1,0 +1,3 @@
+# Role file for resolution: an unscripted resolution agent ends at once and calls no tool.
+turns:
+  - content: "resolution role script done"

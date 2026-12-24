@@ -1,0 +1,3 @@
+# Role file for validator: an unscripted validator agent ends at once and calls no tool.
+turns:
+  - content: "validator role script done"

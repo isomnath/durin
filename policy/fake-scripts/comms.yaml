@@ -1,0 +1,3 @@
+# Role file for comms: an unscripted comms agent ends at once and calls no tool.
+turns:
+  - content: "comms role script done"

@@ -1,0 +1,3 @@
+# Role file for coordinator: an unscripted coordinator agent ends at once and calls no tool.
+turns:
+  - content: "coordinator role script done"

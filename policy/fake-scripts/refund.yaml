@@ -1,0 +1,3 @@
+# Role file for refund: an unscripted refund agent ends at once and calls no tool.
+turns:
+  - content: "refund role script done"
