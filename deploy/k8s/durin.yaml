@@ -1,0 +1,151 @@
+# The durin monolith in durin-system (owner: infra). Applied by make deploy (scripts/deploy.sh),
+# never by setup-local-infra, because it needs the two objects deploy generates first:
+# - ConfigMap durin-config: the flat UPPER_SNAKE keys of the git-ignored config.yaml, as env.
+# - Secret durin-secrets: the git-ignored secrets.yaml, created from the file path.
+# Neither is a committed manifest. The Secret is mounted here only.
+#
+# Service account token: automount is left at its default (on). The gateway uses durin's own SA
+# token to call the TokenReview API, which the ClusterRoleBinding below allows.
+#
+# Optional object, marked optional, so the pod starts without it:
+# - ConfigMap durin-policy (key policy.yaml) at /etc/durin-policy, made by make deploy from
+#   policy/policy.yaml when that file exists.
+#
+# Required object: ConfigMap durin-fake-scripts at
+# /etc/durin-fake-scripts, the default MODELROUTER_FAKE_SCRIPTS_DIR. make deploy builds it from
+# the top-level policy/fake-scripts/*.yaml and creates it even when there is no file, so it is
+# not optional.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: durin
+  namespace: durin-system
+---
+# durin's SA may create TokenReviews (and SubjectAccessReviews) and nothing else through this
+# binding. system:auth-delegator is the built-in ClusterRole for exactly that.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: durin-tokenreview
+  labels:
+    app: durin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: durin
+    namespace: durin-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: durin
+  namespace: durin-system
+  labels:
+    app: durin
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: durin
+  template:
+    metadata:
+      labels:
+        app: durin
+    spec:
+      serviceAccountName: durin
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: durin
+          # Built and loaded by make images, never pulled from a registry.
+          image: durin:dev
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef:
+                name: durin-config
+          ports:
+            - name: http-api
+              containerPort: 8080
+            - name: http-gateway
+              containerPort: 8081
+            - name: http-metrics
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: durin-secrets
+              mountPath: /etc/durin
+              readOnly: true
+            - name: durin-policy
+              mountPath: /etc/durin-policy
+              readOnly: true
+            - name: durin-fake-scripts
+              mountPath: /etc/durin-fake-scripts
+              readOnly: true
+      volumes:
+        # Only the file secrets.yaml, at /etc/durin/secrets.yaml. 0440 with fsGroup 65532 so the
+        # nonroot process can read it.
+        - name: durin-secrets
+          secret:
+            secretName: durin-secrets
+            defaultMode: 0440
+            items:
+              - key: secrets.yaml
+                path: secrets.yaml
+        - name: durin-policy
+          configMap:
+            name: durin-policy
+            optional: true
+        - name: durin-fake-scripts
+          configMap:
+            name: durin-fake-scripts
+---
+# targetPort equals port because both policy
+# layers match container ports.
+apiVersion: v1
+kind: Service
+metadata:
+  name: durin
+  namespace: durin-system
+  labels:
+    app: durin
+spec:
+  selector:
+    app: durin
+  ports:
+    - name: http-api
+      port: 8080
+      targetPort: 8080
+      appProtocol: http
+    - name: http-gateway
+      port: 8081
+      targetPort: 8081
+      appProtocol: http
+    - name: http-metrics
+      port: 9090
+      targetPort: 9090
+      appProtocol: http

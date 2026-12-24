@@ -1,0 +1,97 @@
+# Temporal dev server (owner: infra), Service temporal:7233 in durin-system.
+# Applied by make setup-local-infra. The CLI image runs `temporal server start-dev`:
+# - In-memory SQLite (no --db-filename), so a restart loses workflow history. That is fine for the
+#   dev server and is listed as a known gap. The UI is on 8233.
+# - --namespace durin creates the Temporal namespace durin at start, next to the built-in
+#   default. durin's TEMPORAL_NAMESPACE and the check scripts' TEMPORAL_NS must name the same one.
+# - Binds 0.0.0.0 so the sidecar can forward to it. Reachable only from durin-system
+#   (AuthorizationPolicy durin-system/allow-same-namespace).
+# - Image pinned to a tag with an arm64 build. It runs as its own uid 1000.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: temporal
+  namespace: durin-system
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: temporal
+  namespace: durin-system
+  labels:
+    app: temporal
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: temporal
+  template:
+    metadata:
+      labels:
+        app: temporal
+    spec:
+      serviceAccountName: temporal
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: temporal
+          image: temporalio/temporal:1.11.0
+          args:
+            - server
+            - start-dev
+            - --ip
+            - 0.0.0.0
+            - --port
+            - "7233"
+            - --ui-port
+            - "8233"
+            - --namespace
+            - durin
+            - --ui-disable-news-fetch
+          ports:
+            - name: grpc-frontend
+              containerPort: 7233
+            - name: http-ui
+              containerPort: 8233
+          readinessProbe:
+            tcpSocket:
+              port: 7233
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal
+  namespace: durin-system
+  labels:
+    app: temporal
+spec:
+  selector:
+    app: temporal
+  ports:
+    - name: grpc-frontend
+      port: 7233
+      targetPort: 7233
+      appProtocol: grpc
+    - name: http-ui
+      port: 8233
+      targetPort: 8233
+      appProtocol: http

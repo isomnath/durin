@@ -1,0 +1,364 @@
+# The three executors in durin-exec (owner: executor, with infra). Applied by make deploy
+# (scripts/deploy.sh) once the exec-* images are loaded. Each runs execd (cmd/execd) with its own
+# allowlist: exec-scripts python, exec-cli jq and pandoc, exec-egress curl.
+#
+# - Labels: every pod carries app: executor plus component: <name>, and each Service selects
+#   both. exec-egress also carries egress: allowed, which the NetworkPolicy needs to reach the mock
+#   provider. Probes never carry component. The policies select by app.
+# - Service accounts: executor for exec-scripts and exec-cli, exec-egress for exec-egress,
+#   which the Istio policy names as the one principal the mock provider accepts from durin-exec.
+#   automountServiceAccountToken is false, and no pod mounts a Secret: execd holds no secret, the
+#   gateway sends the mock provider key per request as a header.
+# - Config: every key is literal env here, the base APP_* keys included. No ConfigMap made from
+#   config.yaml reaches an executor. execd listens only on APP_API_PORT. APP_GATEWAY_PORT and
+#   APP_METRICS_PORT are set only because config.LoadBaseConfig requires them.
+# - Pod security: nonroot 65532, read-only root, no privilege escalation, every capability dropped,
+#   seccomp RuntimeDefault. /work is an emptyDir of at most 64Mi, the parent of the agent folders.
+# - Receipts: exec-cli alone mounts the claim receipts at /receipts and gets
+#   EXECUTOR_RECEIPT_DIR=/receipts. After pandoc renders a receipt, execd writes a copy there as
+#   <agent_id>.pdf. The volume durin-receipts is the node folder /var/durin/receipts, which the kind
+#   extraMount maps to .local/receipts on the host (deploy/kind/cluster.yaml). No tool gets the
+#   path: every argv is fixed, and an agent only ever gets the receipt summary.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: executor
+  namespace: durin-exec
+  labels:
+    app: executor
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: exec-egress
+  namespace: durin-exec
+  labels:
+    app: executor
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: exec-scripts
+  namespace: durin-exec
+  labels:
+    app: executor
+    component: exec-scripts
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: executor
+      component: exec-scripts
+  template:
+    metadata:
+      labels:
+        app: executor
+        component: exec-scripts
+    spec:
+      serviceAccountName: executor
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: execd
+          # Built and loaded by make images, never pulled from a registry.
+          image: exec-scripts:dev
+          imagePullPolicy: Never
+          env:
+            - {name: APP_NAME, value: exec-scripts}
+            - {name: APP_VERSION, value: 0.0.1}
+            - {name: APP_ENVIRONMENT, value: local}
+            - {name: APP_LOG_LEVEL, value: info}
+            - {name: APP_HEALTH_CHECK_API_PATH, value: /ping}
+            - {name: APP_API_PORT, value: "8080"}
+            - {name: APP_GATEWAY_PORT, value: "8081"}
+            - {name: APP_METRICS_PORT, value: "9090"}
+            - {name: EXECUTOR_KIND, value: exec-scripts}
+            - {name: EXECUTOR_WORK_DIR, value: /work}
+            - {name: EXECUTOR_RUN_TIMEOUT_MS, value: "8000"}
+            - {name: EXECUTOR_OUTPUT_LIMIT_BYTES, value: "65536"}
+            - {name: EXECUTOR_MOCKPROVIDER_URL, value: "http://mockprovider.durin-exec.svc.cluster.local:8080"}
+          ports:
+            - name: http-api
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: durin-receipts
+  labels:
+    app: executor
+spec:
+  capacity:
+    storage: 64Mi
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: durin-exec
+    name: receipts
+  hostPath:
+    path: /var/durin/receipts
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: receipts
+  namespace: durin-exec
+  labels:
+    app: executor
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ""
+  volumeName: durin-receipts
+  resources:
+    requests:
+      storage: 64Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: exec-cli
+  namespace: durin-exec
+  labels:
+    app: executor
+    component: exec-cli
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: executor
+      component: exec-cli
+  template:
+    metadata:
+      labels:
+        app: executor
+        component: exec-cli
+    spec:
+      serviceAccountName: executor
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: execd
+          image: exec-cli:dev
+          imagePullPolicy: Never
+          env:
+            - {name: APP_NAME, value: exec-cli}
+            - {name: APP_VERSION, value: 0.0.1}
+            - {name: APP_ENVIRONMENT, value: local}
+            - {name: APP_LOG_LEVEL, value: info}
+            - {name: APP_HEALTH_CHECK_API_PATH, value: /ping}
+            - {name: APP_API_PORT, value: "8080"}
+            - {name: APP_GATEWAY_PORT, value: "8081"}
+            - {name: APP_METRICS_PORT, value: "9090"}
+            - {name: EXECUTOR_KIND, value: exec-cli}
+            - {name: EXECUTOR_WORK_DIR, value: /work}
+            - {name: EXECUTOR_RECEIPT_DIR, value: /receipts}
+            - {name: EXECUTOR_RUN_TIMEOUT_MS, value: "8000"}
+            - {name: EXECUTOR_OUTPUT_LIMIT_BYTES, value: "65536"}
+            - {name: EXECUTOR_MOCKPROVIDER_URL, value: "http://mockprovider.durin-exec.svc.cluster.local:8080"}
+          ports:
+            - name: http-api
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 500m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: receipts
+              mountPath: /receipts
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: receipts
+          persistentVolumeClaim:
+            claimName: receipts
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: exec-egress
+  namespace: durin-exec
+  labels:
+    app: executor
+    component: exec-egress
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: executor
+      component: exec-egress
+  template:
+    metadata:
+      labels:
+        app: executor
+        component: exec-egress
+        egress: allowed
+    spec:
+      serviceAccountName: exec-egress
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: execd
+          image: exec-egress:dev
+          imagePullPolicy: Never
+          env:
+            - {name: APP_NAME, value: exec-egress}
+            - {name: APP_VERSION, value: 0.0.1}
+            - {name: APP_ENVIRONMENT, value: local}
+            - {name: APP_LOG_LEVEL, value: info}
+            - {name: APP_HEALTH_CHECK_API_PATH, value: /ping}
+            - {name: APP_API_PORT, value: "8080"}
+            - {name: APP_GATEWAY_PORT, value: "8081"}
+            - {name: APP_METRICS_PORT, value: "9090"}
+            - {name: EXECUTOR_KIND, value: exec-egress}
+            - {name: EXECUTOR_WORK_DIR, value: /work}
+            - {name: EXECUTOR_RUN_TIMEOUT_MS, value: "8000"}
+            - {name: EXECUTOR_OUTPUT_LIMIT_BYTES, value: "65536"}
+            - {name: EXECUTOR_MOCKPROVIDER_URL, value: "http://mockprovider.durin-exec.svc.cluster.local:8080"}
+          ports:
+            - name: http-api
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: exec-scripts
+  namespace: durin-exec
+  labels:
+    app: executor
+    component: exec-scripts
+spec:
+  selector:
+    app: executor
+    component: exec-scripts
+  ports:
+    - name: http-api
+      port: 8080
+      targetPort: 8080
+      appProtocol: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: exec-cli
+  namespace: durin-exec
+  labels:
+    app: executor
+    component: exec-cli
+spec:
+  selector:
+    app: executor
+    component: exec-cli
+  ports:
+    - name: http-api
+      port: 8080
+      targetPort: 8080
+      appProtocol: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: exec-egress
+  namespace: durin-exec
+  labels:
+    app: executor
+    component: exec-egress
+spec:
+  selector:
+    app: executor
+    component: exec-egress
+  ports:
+    - name: http-api
+      port: 8080
+      targetPort: 8080
+      appProtocol: http

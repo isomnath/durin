@@ -1,0 +1,34 @@
+# Durin namespaces (owner: infra). Applied by make setup-local-infra before anything else.
+# - istio-injection: enabled is inert until the Istio webhook is installed (all four are injected).
+# - Policies select namespaces by the automatic kubernetes.io/metadata.name label.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: durin-system
+  labels:
+    app.kubernetes.io/part-of: durin
+    istio-injection: enabled
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: durin-agents
+  labels:
+    app.kubernetes.io/part-of: durin
+    istio-injection: enabled
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: durin-exec
+  labels:
+    app.kubernetes.io/part-of: durin
+    istio-injection: enabled
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: durin-obs
+  labels:
+    app.kubernetes.io/part-of: durin
+    istio-injection: enabled

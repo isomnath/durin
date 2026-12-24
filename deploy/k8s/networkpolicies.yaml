@@ -1,0 +1,195 @@
+# NetworkPolicies (owner: infra), the second layer under the Istio AuthorizationPolicies.
+# Applied by make setup-local-infra after deploy/istio. Enforced by kindnet.
+# - Default deny (ingress and egress) in durin-agents and durin-exec only. durin-system and
+#   durin-obs get no default deny and no policy at all: any egress policy that selected
+#   app: durin would isolate it and cut it off from Temporal, istiod, DNS and LM Studio.
+# - Every cross-namespace peer puts namespaceSelector and podSelector in the same list item,
+#   so they are ANDed (two items would be ORed and widen the rule).
+# - Ports are container ports, and Services keep targetPort equal to port.
+# - Istio keeps the original destination IP and port on mTLS traffic, so these rules see the
+#   same ports as the AuthorizationPolicies.
+#
+# ---------------------------------------------------------------- durin-agents
+# Default deny: agent pods accept nothing and send nothing unless a rule below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: durin-agents
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+# Every pod: DNS, and the sidecar's xDS and certificate stream to istiod (15012 only.
+# 15017 is the webhook port, dialled by the API server, never by a sidecar).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-and-istiod
+  namespace: durin-agents
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: istio-system
+          podSelector:
+            matchLabels:
+              app: istiod
+      ports:
+        - protocol: TCP
+          port: 15012
+---
+# Agents reach only the gateway port of the durin pods. Nothing else in durin-system
+# (not Temporal, not 8080 or 9090), nothing in durin-exec or durin-obs, no internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-agents-to-gateway
+  namespace: durin-agents
+spec:
+  podSelector:
+    matchLabels:
+      app: agent
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: durin-system
+          podSelector:
+            matchLabels:
+              app: durin
+      ports:
+        - protocol: TCP
+          port: 8081
+---
+# ---------------------------------------------------------------- durin-exec
+# Default deny: executors and the mock provider accept nothing and send nothing unless a
+# rule below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: durin-exec
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+# Every pod: DNS and istiod, as in durin-agents.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-and-istiod
+  namespace: durin-exec
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: istio-system
+          podSelector:
+            matchLabels:
+              app: istiod
+      ports:
+        - protocol: TCP
+          port: 15012
+---
+# Executors (execd) and the mock provider accept the durin pods on 8080, their one port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-durin-ingress
+  namespace: durin-exec
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: durin-system
+          podSelector:
+            matchLabels:
+              app: durin
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# The mock provider: VictoriaMetrics scrapes 8080, and exec-egress pods
+# call its API on 8080. Executors without the egress label cannot reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-mockprovider-ingress
+  namespace: durin-exec
+spec:
+  podSelector:
+    matchLabels:
+      app: mockprovider
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: durin-obs
+          podSelector:
+            matchLabels:
+              app: victoriametrics
+        - podSelector:
+            matchLabels:
+              app: executor
+              egress: allowed
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# exec-egress: the only pods that may send beyond DNS and istiod, and only to the mock
+# provider on 8080. No internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-exec-egress-to-mockprovider
+  namespace: durin-exec
+spec:
+  podSelector:
+    matchLabels:
+      app: executor
+      egress: allowed
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: mockprovider
+      ports:
+        - protocol: TCP
+          port: 8080

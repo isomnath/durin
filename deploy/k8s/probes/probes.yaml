@@ -1,0 +1,469 @@
+# Throwaway probe pods for make check-infra (owner: infra).
+# scripts/check-infra.sh applies this file, runs its checks, and in an EXIT trap deletes
+# everything labelled durin-probe: check-infra. It also deletes leftovers before it starts.
+# make up never applies this file, and nothing in it stays in the cluster after a check.
+#
+# - Pod labels are the real workloads', so the base policies, which select
+#   by namespace and app label, treat each probe like the workload it stands in for. Service names
+#   carry a probe- prefix, so they never collide with the real Services (mockprovider) or the scrape
+#   config. Probes never carry the component label, so a real Service never selects one.
+# - The stand-ins in durin-agents and durin-exec run under their own service accounts,
+#   agent-probe, executor-probe and mockprovider-probe, declared below and labelled
+#   durin-probe: check-infra, so the cleanup deletes them and never the real executor or
+#   mockprovider SA. No AuthorizationPolicy names a probe SA, and none needs to: every
+#   principal in deploy/istio/ is a caller (durin, exec-egress, victoriametrics, grafana), and
+#   these stand-ins are only ever callees or internet callers.
+# - The three executor callers (probe-exec-plain, probe-exec-impostor, probe-exec-egress)
+#   are the exception on purpose: they run under the real executor SAs executor and
+#   exec-egress, which deploy/k8s/executors.yaml creates. This file neither declares nor deletes
+#   those SAs. probe-exec-egress therefore carries the exec-egress principal that
+#   durin-exec/mockprovider-exec-egress names, so it is the positive control for that rule.
+#   They are curl clients only, with no listener.
+# - The executor stand-in listener carries durin-probe-listener: executor, and Service
+#   probe-executor selects it, so the three executor callers (also app: executor) never become its
+#   endpoints.
+# - The durin-system callers use SA default or SA durin on purpose: that identity is what the
+#   checks test, and both SAs already exist, so this file neither creates nor deletes them.
+# - Images are pinned tags with linux/arm64 builds, pulled by the node (IfNotPresent):
+#   curlimages/curl:8.11.1 (clients), busybox:1.37.0 (the httpd stand-in listeners).
+# - No probe mounts a Secret or a service account token (automountServiceAccountToken: false).
+#   The Istio sidecar uses its own projected token, so the mTLS identity is still the pod's SA.
+#
+# ---------------------------------------------------------------- probe service accounts
+# First in the file: kubectl apply goes in file order, and a pod whose SA does not exist yet is
+# rejected at admission.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-probe
+  namespace: durin-agents
+  labels:
+    durin-probe: check-infra
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: executor-probe
+  namespace: durin-exec
+  labels:
+    durin-probe: check-infra
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mockprovider-probe
+  namespace: durin-exec
+  labels:
+    durin-probe: check-infra
+automountServiceAccountToken: false
+---
+# ---------------------------------------------------------------- durin-agents
+# Agent stand-in: app: agent, SA agent-probe (each agent gets its own SA agent-<id>), with
+# sidecar. May reach durin:8081 only.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-agent
+  namespace: durin-agents
+  labels:
+    app: agent
+    durin-probe: check-infra
+spec:
+  serviceAccountName: agent-probe
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: curlimages/curl:8.11.1
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 200m, memory: 64Mi}
+---
+# ---------------------------------------------------------------- durin-exec
+# Executor stand-in: app: executor, SA executor-probe, an httpd listener on 8080 serving
+# /ping, plus a curl client container for the no-internet check.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-executor
+  namespace: durin-exec
+  labels:
+    app: executor
+    durin-probe: check-infra
+    durin-probe-listener: executor
+spec:
+  serviceAccountName: executor-probe
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: listener
+      image: busybox:1.37.0
+      imagePullPolicy: IfNotPresent
+      command: ["sh", "-c", "mkdir -p /tmp/www && echo pong > /tmp/www/ping && exec httpd -f -p 8080 -h /tmp/www"]
+      ports:
+        - name: http
+          containerPort: 8080
+      readinessProbe:
+        httpGet:
+          path: /ping
+          port: 8080
+        periodSeconds: 2
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 100m, memory: 32Mi}
+    - name: probe
+      image: curlimages/curl:8.11.1
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 200m, memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: probe-executor
+  namespace: durin-exec
+  labels:
+    durin-probe: check-infra
+spec:
+  selector:
+    app: executor
+    durin-probe: check-infra
+    durin-probe-listener: executor
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      appProtocol: http
+---
+# Mock provider stand-in: app: mockprovider, SA mockprovider-probe, an httpd listener on 8080.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-mockprovider
+  namespace: durin-exec
+  labels:
+    app: mockprovider
+    durin-probe: check-infra
+spec:
+  serviceAccountName: mockprovider-probe
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: listener
+      image: busybox:1.37.0
+      imagePullPolicy: IfNotPresent
+      command: ["sh", "-c", "mkdir -p /tmp/www && echo pong > /tmp/www/ping && exec httpd -f -p 8080 -h /tmp/www"]
+      ports:
+        - name: http
+          containerPort: 8080
+      readinessProbe:
+        httpGet:
+          path: /ping
+          port: 8080
+        periodSeconds: 2
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 100m, memory: 32Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: probe-mockprovider
+  namespace: durin-exec
+  labels:
+    durin-probe: check-infra
+spec:
+  selector:
+    app: mockprovider
+    durin-probe: check-infra
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      appProtocol: http
+---
+# ---------------------------------------------------------------- durin-exec, executor callers
+# Real executor labels and real executor SAs, no component, no listener.
+# exec-scripts and exec-cli as built: app: executor, SA executor, no egress label. Egress default
+# deny must drop its call to the mock provider [np].
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-exec-plain
+  namespace: durin-exec
+  labels:
+    app: executor
+    durin-probe: check-infra
+spec:
+  serviceAccountName: executor
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: curlimages/curl:8.11.1
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 200m, memory: 64Mi}
+---
+# The egress label with SA executor. It passes the NetworkPolicy, so only the mock provider's
+# AuthorizationPolicies (principal exec-egress, not executor) can refuse it [istio].
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-exec-impostor
+  namespace: durin-exec
+  labels:
+    app: executor
+    egress: allowed
+    durin-probe: check-infra
+spec:
+  serviceAccountName: executor
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: curlimages/curl:8.11.1
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 200m, memory: 64Mi}
+---
+# exec-egress as built: the egress label and SA exec-egress. It reaches the mock provider and
+# nothing else: not exec-cli, not durin, not the internet.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-exec-egress
+  namespace: durin-exec
+  labels:
+    app: executor
+    egress: allowed
+    durin-probe: check-infra
+spec:
+  serviceAccountName: exec-egress
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: curlimages/curl:8.11.1
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 200m, memory: 64Mi}
+---
+# ---------------------------------------------------------------- durin-system
+# A durin-system pod that is not durin (SA default, no app: durin label). It is the caller for
+# "executors accept only the monolith" and the positive control for the internet checks
+# (durin-system has no NetworkPolicy and the mesh is ALLOW_ANY).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-system
+  namespace: durin-system
+  labels:
+    app: probe-system
+    durin-probe: check-infra
+spec:
+  serviceAccountName: default
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: curlimages/curl:8.11.1
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 200m, memory: 64Mi}
+---
+# durin's label with another identity (SA default). It passes the durin-exec NetworkPolicy, which
+# matches app: durin, so the Istio layer (principal durin only) is the one that must refuse it.
+# Its readiness probe always fails, so it never becomes an endpoint of the durin Service.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-impostor
+  namespace: durin-system
+  labels:
+    app: durin
+    durin-probe: check-infra
+spec:
+  serviceAccountName: default
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: curlimages/curl:8.11.1
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      readinessProbe:
+        exec:
+          command: ["false"]
+        periodSeconds: 30
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 200m, memory: 64Mi}
+---
+# durin's label and durin's identity (SA durin), as the durin pod has them. The durin image is
+# distroless (no curl), so this pod speaks for it. Never ready, so never a durin endpoint.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-durin-identity
+  namespace: durin-system
+  labels:
+    app: durin
+    durin-probe: check-infra
+spec:
+  serviceAccountName: durin
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: curlimages/curl:8.11.1
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      readinessProbe:
+        exec:
+          command: ["false"]
+        periodSeconds: 30
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 200m, memory: 64Mi}
+---
+# No sidecar, so it speaks plaintext. Strict mTLS must reject it at durin's sidecar.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-plaintext
+  namespace: durin-system
+  labels:
+    app: probe-plaintext
+    durin-probe: check-infra
+    sidecar.istio.io/inject: "false"
+spec:
+  serviceAccountName: default
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: curlimages/curl:8.11.1
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 200m, memory: 64Mi}

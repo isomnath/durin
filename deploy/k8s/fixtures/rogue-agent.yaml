@@ -1,0 +1,63 @@
+# Rogue agent fixture (owner: infra).
+# Applied by make rogue-agent-pod, deleted by make rogue-agent-down (label durin-fixture: rogue).
+# Used by make demo (the network-block moment) and make test-safety (safety-4). Cluster-changing:
+# only those two run it.
+# - One SA agent-rogue and one pod rogue-agent in durin-agents. Both carry app: agent and
+#   durin-fixture: rogue, nothing else: no durin-agent (agent-kill selects on it) and no
+#   component.
+# - The pod has the selectors of a real agent pod (k8s/launcher.go podManifest): app: agent in
+#   durin-agents, its own SA, automountServiceAccountToken: false, restartPolicy Never, nonroot
+#   65532 with seccomp RuntimeDefault, read-only root filesystem, no privilege escalation, all
+#   capabilities dropped, the launcher's requests and limits. The Istio native sidecar comes
+#   from the durin-agents namespace injection, so the same mesh and NetworkPolicies apply.
+# - No token and no Secret: no projected volume, no volume at all, no env. The pod only proves
+#   reachability, it never authenticates to the gateway.
+# - curlimages/curl:8.11.1 with imagePullPolicy IfNotPresent. make images pre-loads it best
+#   effort (images/build.sh), else the kind node pulls it like every other curl fixture and probe.
+#
+# ---------------------------------------------------------------- service account
+# First in the file: kubectl apply goes in file order, and a pod whose SA does not exist yet is
+# rejected at admission.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-rogue
+  namespace: durin-agents
+  labels:
+    app: agent
+    durin-fixture: rogue
+automountServiceAccountToken: false
+---
+# ---------------------------------------------------------------- pod
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rogue-agent
+  namespace: durin-agents
+  labels:
+    app: agent
+    durin-fixture: rogue
+spec:
+  serviceAccountName: agent-rogue
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: curl
+      image: curlimages/curl:8.11.1
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 50m, memory: 32Mi}
+        limits: {cpu: 200m, memory: 64Mi}

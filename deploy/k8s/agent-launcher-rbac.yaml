@@ -1,0 +1,41 @@
+# The agent pod launcher's permissions (owner: infra). Applied by make deploy
+# (scripts/deploy.sh) after namespaces.yaml has created durin-agents.
+#
+# durin's SA (durin-system/durin) may manage agent pods and their per-agent service accounts in
+# durin-agents and nowhere else. Least privilege:
+# - pods: create, get, list, delete. No watch, no deletecollection: Release lists the pods
+#   labelled durin-agent=<agent_id>, then deletes each by name.
+# - serviceaccounts: create, delete. No serviceaccounts/token: agents get their gateway token
+#   from a projected volume, which the kubelet mints.
+# No secrets, no ClusterRole, no other namespace. A Role and a RoleBinding are namespaced, so a
+# grant here can never reach durin-system or durin-exec.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: durin-agent-launcher
+  namespace: durin-agents
+  labels:
+    app: durin
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: durin-agent-launcher
+  namespace: durin-agents
+  labels:
+    app: durin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: durin-agent-launcher
+subjects:
+  - kind: ServiceAccount
+    name: durin
+    namespace: durin-system

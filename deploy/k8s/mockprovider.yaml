@@ -1,0 +1,115 @@
+# The mock payment provider in durin-exec (owner: infra). Applied by
+# make deploy (scripts/deploy.sh) when this file exists and mockprovider:dev is loaded into kind.
+# - Labels app: mockprovider and component: mockprovider. The Deployment and the Service select
+#   both, so the check-infra probe probe-mockprovider (app only, never component) is never
+#   an endpoint. The policies in deploy/istio/ and deploy/k8s/networkpolicies.yaml select by app,
+#   so durin, exec-egress (SA exec-egress) and VictoriaMetrics reach it on 8080 and
+#   nothing else does.
+# - MOCKPROVIDER_API_KEY comes from Secret mockprovider-api-key (the one Secret in
+#   durin-exec). make deploy creates it from the git-ignored secrets.yaml by file path. It is
+#   never a committed manifest and its value is never in this file.
+# - The other keys are literal APP_* env. No ConfigMap from config.yaml reaches this pod.
+# - SA mockprovider with automountServiceAccountToken: false, so the pod has no API token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mockprovider
+  namespace: durin-exec
+  labels:
+    app: mockprovider
+    component: mockprovider
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mockprovider
+  namespace: durin-exec
+  labels:
+    app: mockprovider
+    component: mockprovider
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mockprovider
+      component: mockprovider
+  template:
+    metadata:
+      labels:
+        app: mockprovider
+        component: mockprovider
+    spec:
+      serviceAccountName: mockprovider
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mockprovider
+          # Built and loaded by make images, never pulled from a registry.
+          image: mockprovider:dev
+          imagePullPolicy: Never
+          env:
+            - name: APP_NAME
+              value: mockprovider
+            - name: APP_VERSION
+              value: 0.0.1
+            - name: APP_ENVIRONMENT
+              value: local
+            - name: APP_LOG_LEVEL
+              value: info
+            - name: APP_HEALTH_CHECK_API_PATH
+              value: /ping
+            - name: APP_API_PORT
+              value: "8080"
+            - name: MOCKPROVIDER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mockprovider-api-key
+                  key: MOCKPROVIDER_API_KEY
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8080
+            initialDelaySeconds: 1
+            periodSeconds: 5
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+---
+# targetPort equals port, because both policy layers match container ports. The VictoriaMetrics
+# scrape job mockprovider targets mockprovider.durin-exec.svc.cluster.local:8080.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mockprovider
+  namespace: durin-exec
+  labels:
+    app: mockprovider
+    component: mockprovider
+spec:
+  selector:
+    app: mockprovider
+    component: mockprovider
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      appProtocol: http
