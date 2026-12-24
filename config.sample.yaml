@@ -1,0 +1,91 @@
+# Durin app config. This is the committed sample, and `make copy-config` creates the git-ignored config.yaml.
+# make deploy turns config.yaml into the ConfigMap durin-config.
+# Flat UPPER_SNAKE keys: an environment variable of the same name overrides any key.
+# Secrets never go here. They live in secrets.yaml (see secrets.example.yaml).
+APP_NAME: durin
+APP_VERSION: 0.0.1
+APP_ENVIRONMENT: local
+APP_LOG_LEVEL: info
+APP_HEALTH_CHECK_API_PATH: /ping
+APP_API_PORT: 8080
+APP_GATEWAY_PORT: 8081
+APP_METRICS_PORT: 9090
+# Gateway. The values are the in-cluster ones. A local run overrides the paths and URLs by
+# env, for example GATEWAY_POLICY_FILE=policy/policy.yaml.
+GATEWAY_POLICY_FILE: /etc/durin-policy/policy.yaml
+GATEWAY_SECRETS_FILE: /etc/durin/secrets.yaml
+GATEWAY_TOKEN_AUDIENCE: durin-gateway
+GATEWAY_AGENT_NAMESPACE: durin-agents
+GATEWAY_KUBERNETES_URL: https://kubernetes.default.svc
+GATEWAY_TOKENREVIEW_TIMEOUT_MS: 2000
+GATEWAY_MODEL_RESERVE_TOKENS: 1024
+GATEWAY_AUDIT_RING_SIZE: 1000
+GATEWAY_MOCKPROVIDER_URL: http://mockprovider.durin-exec.svc.cluster.local:8080
+GATEWAY_UPSTREAM_TIMEOUT_MS: 5000
+# Executors. The gateway routes each tool to the executor that policy.yaml names.
+# GATEWAY_EXEC_TIMEOUT_MS stays above EXECUTOR_RUN_TIMEOUT_MS, so a killed run reaches
+# the agent as a timeout result, not as a 503.
+GATEWAY_EXEC_SCRIPTS_URL: http://exec-scripts.durin-exec.svc.cluster.local:8080
+GATEWAY_EXEC_CLI_URL: http://exec-cli.durin-exec.svc.cluster.local:8080
+GATEWAY_EXEC_EGRESS_URL: http://exec-egress.durin-exec.svc.cluster.local:8080
+GATEWAY_EXEC_TIMEOUT_MS: 30000
+# In-cluster every /v1 call comes through the mesh, so a call without the Istio
+# X-Forwarded-Client-Cert header is a 401. A local run without a mesh sets it false.
+# Optional: absent means true.
+GATEWAY_REQUIRE_PEER: true
+# Model router. MODELROUTER_MODE picks how model calls are served.
+#   default  Calls go to MODELROUTER_PRIMARY. Once the primary has served
+#            MODELROUTER_PRIMARY_TOKENS_PER_MINUTE tokens in the last 60 seconds, calls go
+#            to MODELROUTER_SECONDARY, which has no limit. A primary that fails with a rate
+#            limit or an outage also fails over to the secondary. A call never goes back
+#            from the secondary to the primary.
+#   fake     A scripted model plays the agents, for the negative scenarios and the safety
+#            and durability suites. It is refused outside local and test.
+# MODELROUTER_PRIMARY and MODELROUTER_SECONDARY each take lmstudio or anthropic. Swap the
+# two names to swap the roles. An empty MODELROUTER_SECONDARY means no secondary, and the
+# primary then serves every call. A limit of 0 means no limit.
+# make model-mode MODE=fake (or default) switches the mode on a running cluster.
+# Prices are USD per million tokens. MODELROUTER_FAKE_FAULTS is test-only. It is optional,
+# empty here, and refused outside local and test.
+MODELROUTER_MODE: default
+MODELROUTER_FAKE_FAULTS: ""
+MODELROUTER_FAKE_SCRIPTS_DIR: /etc/durin-fake-scripts
+MODELROUTER_PRIMARY: lmstudio
+MODELROUTER_SECONDARY: anthropic
+MODELROUTER_PRIMARY_TOKENS_PER_MINUTE: 60000
+MODELROUTER_TIMEOUT_MS: 60000
+MODELROUTER_ANTHROPIC_URL: https://api.anthropic.com
+MODELROUTER_ANTHROPIC_MODEL_LARGE: claude-sonnet-5-5
+MODELROUTER_ANTHROPIC_MODEL_SMALL: claude-haiku-5-5
+MODELROUTER_ANTHROPIC_PRICE_LARGE_IN: 2
+MODELROUTER_ANTHROPIC_PRICE_LARGE_OUT: 10
+MODELROUTER_ANTHROPIC_PRICE_SMALL_IN: 0.10
+MODELROUTER_ANTHROPIC_PRICE_SMALL_OUT: 0.50
+MODELROUTER_LMSTUDIO_URL: http://host.docker.internal:1234/v1
+MODELROUTER_LMSTUDIO_MODEL: qwen/qwen3-30b-a3b-2507
+# Orchestration. The refund workflow on Temporal and the agent pods. durin boots
+# with Temporal down: the refund API answers 503 until Temporal answers. A spawn call waits
+# at most TEMPORAL_SPAWN_TIMEOUT_MS for its child. A child agent may run for the same
+# time, and the coordinator for four times that. Every agent pod gets ORCHESTRATION_AGENT_GATEWAY_URL and runs
+# agent-<role>:<image tag>.
+TEMPORAL_ADDRESS: temporal.durin-system.svc.cluster.local:7233
+TEMPORAL_NAMESPACE: durin
+TEMPORAL_TASK_QUEUE: durin-refunds
+TEMPORAL_SPAWN_TIMEOUT_MS: 900000
+# Optional. How many refunds may run their agents at the same time (default 20). More refunds are
+# still accepted with 202 and wait in Temporal for a free slot, with no pod. One kind node carries
+# about 110 pods, and a running refund holds two agent pods at most.
+TEMPORAL_MAX_CONCURRENT_REFUNDS: 8
+ORCHESTRATION_AGENT_GATEWAY_URL: http://durin.durin-system.svc.cluster.local:8081
+ORCHESTRATION_AGENT_IMAGE_TAG: dev
+# Executor. Read by execd only. In-cluster each executor gets these keys as literal
+# env from deploy/k8s/executors.yaml, so this block serves a local run of execd.
+# EXECUTOR_KIND picks the allowlist: exec-scripts, exec-cli or exec-egress.
+EXECUTOR_KIND: exec-cli
+EXECUTOR_WORK_DIR: /work
+EXECUTOR_RUN_TIMEOUT_MS: 8000
+EXECUTOR_OUTPUT_LIMIT_BYTES: 65536
+EXECUTOR_MOCKPROVIDER_URL: http://mockprovider.durin-exec.svc.cluster.local:8080
+# Optional. When set, execd keeps a copy of every rendered receipt PDF in this folder as
+# <agent_id>.pdf. In-cluster only exec-cli sets it, to /receipts. Empty means no copy.
+EXECUTOR_RECEIPT_DIR: ""
