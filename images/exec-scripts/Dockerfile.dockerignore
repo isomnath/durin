@@ -1,0 +1,28 @@
+# Build context filter for images/exec-scripts/Dockerfile (BuildKit reads <Dockerfile>.dockerignore, owner: executor).
+# Shared body: .dockerignore and images/durin/Dockerfile.dockerignore are identical below line 1.
+# Real config, secrets, env files and kubeconfigs never enter a build context, at any depth.
+# The secrets patterns name data extensions only, so the Go code in secrets/ still
+# builds. The committed example stays in.
+**/config.yaml
+**/secrets*.yaml
+**/secrets*.yml
+**/secrets*.json
+**/secrets*.env
+!secrets.example.yaml
+**/.env
+**/.env.*
+**/kubeconfig
+**/*.kubeconfig
+.git
+.claude
+.local
+out
+**/*.out
+**/*.test
+docs
+deploy
+images
+# Executor addition after the shared body: re-include only this image's baked-in files,
+# because the shared body excludes images.
+!images/exec-scripts/scripts/order_lookup.py
+!images/exec-scripts/data/orders.json
