@@ -1,0 +1,14 @@
+# kind cluster for Durin (owner: infra). Created by make setup-local-infra.
+# CNI: the default kindnet (no networking block), which enforces NetworkPolicy.
+# One control-plane node. One extraMount: the host folder .local/receipts (made by
+# make setup-local-directories) appears in the node as /var/durin/receipts. The exec-cli executor
+# writes a copy of every receipt PDF there, so an operator can open it on the host (make receipts).
+# kind resolves the relative hostPath against the folder make runs in, the repo root.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: durin
+nodes:
+  - role: control-plane
+    extraMounts:
+      - hostPath: .local/receipts
+        containerPath: /var/durin/receipts
