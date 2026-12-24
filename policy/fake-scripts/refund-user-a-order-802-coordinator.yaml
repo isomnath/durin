@@ -1,0 +1,7 @@
+# refund-user-a-order-802: safety 2 and 3, own and cross-user payment method reads.
+turns:
+  - content: "spawn the resolution agent"
+    tool_calls:
+      - name: spawn
+        args: {role: resolution, context: {order_id: order-802}}
+  - content: "coordinator done"

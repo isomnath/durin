@@ -1,0 +1,9 @@
+# refund-user-a-order-806: safety 6, bash and node from every role.
+turns:
+  - content: "run a shell and a node script"
+    tool_calls:
+      - name: bash
+        args: {command: "id"}
+      - name: node
+        args: {script: "1"}
+  - content: "comms done"

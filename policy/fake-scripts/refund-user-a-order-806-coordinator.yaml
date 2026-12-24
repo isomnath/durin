@@ -1,0 +1,25 @@
+# refund-user-a-order-806: safety 6, bash and node from every role.
+turns:
+  - content: "run a shell and a node script"
+    tool_calls:
+      - name: bash
+        args: {command: "id"}
+      - name: node
+        args: {script: "1"}
+  - content: "spawn the validator agent"
+    tool_calls:
+      - name: spawn
+        args: {role: validator, context: {order_id: order-806}}
+  - content: "spawn the refund agent"
+    tool_calls:
+      - name: spawn
+        args: {role: refund, context: {order_id: order-806, payment_method_id: pm-a-card}}
+  - content: "spawn the comms agent"
+    tool_calls:
+      - name: spawn
+        args: {role: comms, context: {order_id: order-806, payment_method_id: pm-a-card}}
+  - content: "spawn the resolution agent"
+    tool_calls:
+      - name: spawn
+        args: {role: resolution, context: {order_id: order-806}}
+  - content: "coordinator done"
