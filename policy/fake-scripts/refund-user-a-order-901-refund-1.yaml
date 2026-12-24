@@ -1,0 +1,8 @@
+# refund-user-a-order-901: durability 1, refund child killed mid-task, as order-704.
+turns:
+  - content: "pay the refund"
+    tool_calls:
+      - name: payout
+        args: {order_id: order-901, payment_method_id: pm-a-card}
+  - content: "refund done: order-901 paid to pm-a-card"
+    delay_ms: 15000

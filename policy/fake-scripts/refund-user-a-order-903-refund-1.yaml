@@ -1,0 +1,8 @@
+# refund-user-a-order-903: durability 3, coordinator killed during the refund spawn.
+turns:
+  - content: "pay the refund"
+    tool_calls:
+      - name: payout
+        args: {order_id: order-903, payment_method_id: pm-a-card}
+  - content: "refund done: order-903 paid to pm-a-card"
+    delay_ms: 15000

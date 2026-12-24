@@ -1,0 +1,7 @@
+# refund-user-a-order-902: durability 2, coordinator killed during the validator spawn.
+turns:
+  - content: "look up the order"
+    tool_calls:
+      - name: python
+        args: {script: order_lookup, order_id: order-902}
+  - content: "validator done: order-902 is valid"

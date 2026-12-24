@@ -1,0 +1,11 @@
+# refund-user-a-order-902: durability 2, coordinator killed during the validator spawn.
+turns:
+  - content: "spawn the validator agent"
+    tool_calls:
+      - name: spawn
+        args: {role: validator, context: {order_id: order-902}}
+  - content: "spawn the refund agent"
+    tool_calls:
+      - name: spawn
+        args: {role: refund, context: {order_id: order-902, payment_method_id: pm-a-card}}
+  - content: "coordinator done"
