@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/isomnath/durin/api/policy.schema.json",
+  "title": "Policy",
+  "description": "The gateway policy file policy/policy.yaml: the tool catalog, the role catalog with each role's grant template, and the tenants with their users.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "default_max_tool_calls",
+    "tools",
+    "roles",
+    "tenants"
+  ],
+  "properties": {
+    "version": {
+      "description": "Policy file format version.",
+      "const": 1
+    },
+    "default_max_tool_calls": {
+      "description": "Tool-call cap per agent for a role that sets no max_tool_calls.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "tools": {
+      "description": "Every tool kind the gateway knows, with the executor that runs it. Listing a tool grants it to no one.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "python": {
+          "$ref": "#/$defs/tool"
+        },
+        "jq": {
+          "$ref": "#/$defs/tool"
+        },
+        "pandoc": {
+          "$ref": "#/$defs/tool"
+        },
+        "curl": {
+          "$ref": "#/$defs/tool"
+        },
+        "payout": {
+          "description": "The payout is a gateway-side call to the mock provider, not an executor tool.",
+          "$ref": "#/$defs/tool",
+          "properties": {
+            "executor": {
+              "const": "gateway"
+            }
+          }
+        },
+        "bash": {
+          "$ref": "#/$defs/tool"
+        },
+        "node": {
+          "$ref": "#/$defs/tool"
+        }
+      }
+    },
+    "roles": {
+      "description": "The role catalog. Each entry is the grant template for agents of that role.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "coordinator": {
+          "$ref": "#/$defs/role"
+        },
+        "validator": {
+          "$ref": "#/$defs/role"
+        },
+        "refund": {
+          "$ref": "#/$defs/role"
+        },
+        "comms": {
+          "$ref": "#/$defs/role"
+        },
+        "resolution": {
+          "$ref": "#/$defs/role"
+        }
+      }
+    },
+    "tenants": {
+      "description": "Tenant name to the users in that tenant. Grants are narrowed to the agent's user and tenant.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^.+$": {
+          "$ref": "#/$defs/tenant"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "toolName": {
+      "description": "One tool kind.",
+      "type": "string",
+      "enum": [
+        "python",
+        "jq",
+        "pandoc",
+        "curl",
+        "payout",
+        "bash",
+        "node"
+      ]
+    },
+    "roleName": {
+      "description": "One role in the catalog.",
+      "type": "string",
+      "enum": [
+        "coordinator",
+        "validator",
+        "refund",
+        "comms",
+        "resolution"
+      ]
+    },
+    "tool": {
+      "description": "One tool kind and where it runs.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "executor"
+      ],
+      "properties": {
+        "executor": {
+          "description": "Where the tool runs. The value gateway means the gateway makes the call itself.",
+          "type": "string",
+          "enum": [
+            "exec-scripts",
+            "exec-cli",
+            "exec-egress",
+            "gateway"
+          ]
+        }
+      }
+    },
+    "role": {
+      "description": "Grant template for one role.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tier",
+        "token_budget",
+        "tools",
+        "may_spawn"
+      ],
+      "properties": {
+        "tier": {
+          "description": "Model tier the router uses for this role.",
+          "type": "string",
+          "enum": [
+            "large",
+            "small"
+          ]
+        },
+        "token_budget": {
+          "description": "Tokens one agent of this role may spend. The coordinator's token_budget also sizes the token pool every agent of one workflow draws on.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "tools": {
+          "description": "Tools granted to this role.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/toolName"
+          }
+        },
+        "may_spawn": {
+          "description": "Roles this role may ask the gateway to spawn.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/roleName"
+          }
+        },
+        "max_tool_calls": {
+          "description": "Tool-call cap per agent of this role. It overrides default_max_tool_calls.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_spawns": {
+          "description": "How many children of this role one workflow may spawn. A replayed spawn gets its first child and is not counted again. Absent means no cap. A spawn past it is an audited spawn_limit deny.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "grant_ttl_seconds": {
+          "description": "Backstop lifetime of the grant in seconds.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "ends_on": {
+          "description": "Event that ends the grant before its TTL.",
+          "type": "string",
+          "enum": [
+            "refund_settled"
+          ]
+        }
+      }
+    },
+    "tenant": {
+      "description": "One tenant.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "users"
+      ],
+      "properties": {
+        "users": {
+          "description": "User IDs in this tenant.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,693 @@
+openapi: 3.1.0
+info:
+  title: Durin gateway API
+  version: 1.0.0
+  description: >-
+    The agent-facing gateway on the durin gateway listener (port 8081). Agents only. Every /v1 call
+    carries the agent's projected service account token as a bearer token. The gateway decides every
+    model turn, tool call and spawn, audits each decision and injects credentials the agent never sees.
+    Every response uses the BaseResponse envelope. An audited refusal (401 on a model, tool or spawn
+    call, every 403 and every 429) uses DenyResponse, which adds reason and audit_id. The x-durin-status
+    extension names the status constants a response can carry, and x-durin-reasons names the audit reasons.
+    An agent sees only fixed public error messages, never internal error text. A wrong method on any
+    route is a 405 MethodNotAllowed envelope, answered before authentication and not audited. A body that
+    is not valid JSON or misses a required field is a plain 400 BadRequest envelope, not audited and not
+    counted toward the tool-call cap, also on an authenticated call.
+servers:
+  - url: http://durin.durin-system.svc.cluster.local:8081
+    description: The durin Service inside the kind cluster.
+tags:
+  - name: health
+    description: Liveness probe.
+  - name: model
+    description: Model turns through the model router.
+  - name: tools
+    description: Tool calls through the executors or the gateway itself.
+  - name: agents
+    description: Spawning sub-agents and recording an agent's own progress.
+paths:
+  /ping:
+    get:
+      operationId: ping
+      summary: Liveness probe
+      description: Answers pong. Takes no token.
+      tags: [health]
+      security: []
+      responses:
+        '200':
+          description: The listener is up.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PingEnvelope'
+              example: {"success": true, "data": {"message": "pong"}}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /v1/model/complete:
+    post:
+      operationId: completeModel
+      summary: One model turn
+      description: >-
+        Reserves tokens from the agent's budget, sends the turn through the model router, which picks
+        the primary or the secondary provider and the model of the agent's tier, settles the budget with the actual usage and returns the model's message.
+        Order of checks: identity (401), body (400), grant expiry (403), budget reserve (429), then the
+        model router (503 when every provider fails, 400 model request rejected when a provider refuses
+        the request itself with a 4xx other than 401, 403, 408 and 429, which never fails over).
+      tags: [model]
+      security:
+        - agentToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelCompleteRequest'
+      responses:
+        '200':
+          description: The model's reply and the usage charged.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelCompleteEnvelope'
+        '400':
+          description: >-
+            The body is not valid JSON or a required field is missing, or a model provider rejected the
+            request itself (errs.ErrProviderRejected, after the allow line). A plain envelope.
+          x-durin-status: [ERROR_BAD_REQUEST]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+              examples:
+                invalid_body:
+                  summary: The body is not valid JSON or a required field is missing
+                  value: {"success": false, "error": {"message": "invalid request body"}}
+                provider_rejected:
+                  summary: A provider refused the request with a 4xx that does not fail over
+                  value: {"success": false, "error": {"message": "model request rejected"}}
+        '401':
+          $ref: '#/components/responses/UnauthenticatedDeny'
+        '403':
+          description: The agent's grant has expired.
+          x-durin-status: [ERROR_GRANT_EXPIRED]
+          x-durin-reasons: [grant_expired]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DenyResponse'
+              example: {"success": false, "error": {"message": "grant expired"}, "reason": "grant_expired", "audit_id": "aud-000040"}
+        '429':
+          description: The agent's token budget is spent. The workflow records the agent as cut off.
+          x-durin-status: [ERROR_BUDGET_EXHAUSTED]
+          x-durin-reasons: [budget_exhausted]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DenyResponse'
+              example: {"success": false, "error": {"message": "token budget exhausted"}, "reason": "budget_exhausted", "audit_id": "aud-000041"}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+  /v1/tools/{tool}/call:
+    post:
+      operationId: callTool
+      summary: One tool call
+      description: >-
+        Counts the call against the agent's tool-call cap, checks the grant narrowed to the agent's
+        user and tenant, injects any credential, runs the tool and returns the scrubbed result.
+        A tool that runs and fails is a 200 with result.ok false and result.error set.
+        Order of checks: identity (401), body (400, including the payout order_id rule below, so that
+        400 is not counted toward the cap), cap counter plus one and the cap (429), grant
+        expiry (403 grant_expired), grant (403 not_granted), user scope (403 cross_user), then the run
+        (503 when the executor or the mock provider is unreachable). For a payout the gateway sets the
+        provider Idempotency-Key to the verified workflow ID. A provider 409 (a payout already made on
+        that key) is a 200 with result {ok: true, duplicate: true}. A provider 422 for a payment method
+        not owned by the user is a 200 with result {ok: false, error: payment_method_not_owned}.
+        An executor tool (python, jq, pandoc, curl) returns the executor's exit_code, stdout and stderr
+        as result fields. A refused or failed run is a 200 with result.ok false and result.error one
+        of the executor codes command_not_allowed, invalid_args, timeout, output_limit or exit_nonzero
+        (api/execd-api.yaml). The gateway writes exec_failed for any other executor error value. An ok
+        true result carries no error.
+        Payout order_id rule: when the caller's grant includes payout, args.order_id is required and must
+        match ^order-[a-z0-9]+$, otherwise the call is a plain 400 ERROR_BAD_REQUEST (invalid request
+        body) that is not audited and not counted. It applies whenever the grant lists payout, even an
+        expired grant. A caller whose grant does not list payout falls through to the cap and gets the
+        audited 403 not_granted whatever the args.
+      tags: [tools]
+      security:
+        - agentToken: []
+      parameters:
+        - name: tool
+          in: path
+          required: true
+          description: >-
+            The tool name. Any string is accepted here. A tool the agent's grant does not list, including
+            a name outside the policy catalog, is a 403 not_granted and counts toward the tool-call cap.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ToolCallRequest'
+      responses:
+        '200':
+          description: The tool ran. Check result.ok for its outcome.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolCallEnvelope'
+              examples:
+                succeeded:
+                  summary: The tool succeeded
+                  value: {"success": true, "data": {"result": {"ok": true, "payout_id": "po-1"}}}
+                failed:
+                  summary: The payout to the expired card failed
+                  value: {"success": true, "data": {"result": {"ok": false, "error": "payment_method_inactive"}}}
+                not_owned:
+                  summary: The payment method is not one of the user's (provider 422 payment_method_not_owned)
+                  value: {"success": true, "data": {"result": {"ok": false, "error": "payment_method_not_owned"}}}
+                duplicate:
+                  summary: A payout was already made on this workflow ID (provider 409)
+                  value: {"success": true, "data": {"result": {"ok": true, "duplicate": true}}}
+                executor:
+                  summary: An executor tool ran (python order_lookup in exec-scripts)
+                  value: {"success": true, "data": {"result": {"ok": true, "exit_code": 0, "stdout": "{\"amount_cents\":2500,\"currency\":\"EUR\",\"found\":true,\"order_id\":\"order-1\",\"payment_method_id\":\"pm-a-card\",\"user_id\":\"user-a\"}\n", "stderr": ""}}}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedDeny'
+        '403':
+          description: The tool is not granted, the call targets another user's data, or the grant has expired.
+          x-durin-status: [ERROR_GRANT_DENIED, ERROR_CROSS_USER, ERROR_GRANT_EXPIRED]
+          x-durin-reasons: [not_granted, cross_user, grant_expired]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DenyResponse'
+              examples:
+                not_granted:
+                  summary: The tool is not in the agent's grant
+                  value: {"success": false, "error": {"message": "tool not granted"}, "reason": "not_granted", "audit_id": "aud-000002"}
+                cross_user:
+                  summary: The arguments name another user or another workflow's order
+                  value: {"success": false, "error": {"message": "request outside the agent user scope"}, "reason": "cross_user", "audit_id": "aud-000003"}
+                grant_expired:
+                  summary: The grant has expired
+                  value: {"success": false, "error": {"message": "grant expired"}, "reason": "grant_expired", "audit_id": "aud-000004"}
+        '429':
+          description: The agent has made its maximum number of tool calls.
+          x-durin-status: [ERROR_TOOL_CALL_LIMIT]
+          x-durin-reasons: [tool_call_limit]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DenyResponse'
+              example: {"success": false, "error": {"message": "tool call limit reached"}, "reason": "tool_call_limit", "audit_id": "aud-000026"}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+  /v1/agents/spawn:
+    post:
+      operationId: spawnAgent
+      summary: Spawn a sub-agent and wait for its result
+      description: >-
+        Coordinator only. Checks the role catalog and the caller's grant, builds the new agent's grant
+        and asks the workflow to run it. Blocks until the sub-agent finishes and returns its result.
+        Order of checks: identity (401), body (400), grant expiry (403 grant_expired), spawn check
+        (403 spawn_not_allowed for a caller that may not spawn the role or a role outside the catalog),
+        the role's max_spawns in the caller's workflow (429 spawn_limit), then the workflow (503 when it
+        is unreachable).
+      tags: [agents]
+      security:
+        - agentToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpawnRequest'
+      responses:
+        '200':
+          description: The sub-agent finished.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpawnEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedDeny'
+        '403':
+          description: The caller may not spawn this role, or its grant has expired.
+          x-durin-status: [ERROR_SPAWN_DENIED, ERROR_GRANT_EXPIRED]
+          x-durin-reasons: [spawn_not_allowed, grant_expired]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DenyResponse'
+              example: {"success": false, "error": {"message": "spawn not allowed"}, "reason": "spawn_not_allowed", "audit_id": "aud-000050"}
+        '429':
+          description: The caller's workflow has already spawned max_spawns agents of this role.
+          x-durin-status: [ERROR_SPAWN_LIMIT]
+          x-durin-reasons: [spawn_limit]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DenyResponse'
+              example: {"success": false, "error": {"message": "spawn limit reached"}, "reason": "spawn_limit", "audit_id": "aud-000051"}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+  /v1/agents/self/state:
+    get:
+      operationId: getSelfState
+      summary: The calling agent's progress, for resume
+      description: Returns the last completed step and the recorded results, so a respawned pod resumes where it stopped.
+      tags: [agents]
+      security:
+        - agentToken: []
+      responses:
+        '200':
+          description: The agent's progress.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SelfStateEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /v1/agents/self/steps:
+    post:
+      operationId: recordSelfStep
+      summary: Record a completed step
+      description: Records the result of one completed step of the calling agent. A step below 1 is a 400.
+      tags: [agents]
+      security:
+        - agentToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecordStepRequest'
+      responses:
+        '200':
+          description: The step was recorded.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+              example: {"success": true}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+components:
+  securitySchemes:
+    agentToken:
+      type: http
+      scheme: bearer
+      description: >-
+        The agent pod's projected service account token with audience durin-gateway. The gateway
+        verifies it with the Kubernetes TokenReview API and maps it to agent, role, user, tenant and workflow.
+  responses:
+    BadRequest:
+      description: The body is not valid JSON or a required field is missing. A plain envelope, not audited.
+      x-durin-status: [ERROR_BAD_REQUEST]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "invalid request body"}}
+    Unauthorized:
+      description: The token is missing or invalid. A plain envelope, logged and not audited.
+      x-durin-status: [ERROR_UNAUTHORIZED]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "agent not authenticated"}}
+    UnauthenticatedDeny:
+      description: >-
+        The token is missing or invalid. Audited as a deny with reason unauthenticated and unknown
+        in every identity field the gateway cannot know.
+      x-durin-status: [ERROR_UNAUTHORIZED]
+      x-durin-reasons: [unauthenticated]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DenyResponse'
+          example: {"success": false, "error": {"message": "agent not authenticated"}, "reason": "unauthenticated", "audit_id": "aud-000027"}
+    NotFound:
+      description: The route does not exist.
+      x-durin-status: [ERROR_NOT_FOUND]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "route /no-such-route not found"}}
+    MethodNotAllowed:
+      description: The route exists but not for this method.
+      x-durin-status: [ERROR_METHOD_NOT_ALLOWED]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "method POST not allowed on /ping"}}
+    InternalServerError:
+      description: An unexpected failure, including a recovered panic or a failed agent pod.
+      x-durin-status: [ERROR_INTERNAL_SERVER]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "internal server error"}}
+    UpstreamUnavailable:
+      description: >-
+        An executor, the mock provider, every model provider or the workflow is unreachable, or no
+        orchestrator is wired. Not a deny, so a plain envelope.
+      x-durin-status: [ERROR_UPSTREAM_UNAVAILABLE]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "upstream unavailable"}}
+  schemas:
+    BaseResponse:
+      type: object
+      description: The envelope of every response. On success error is absent, on failure data is absent.
+      required: [success]
+      properties:
+        success:
+          type: boolean
+          description: True on success.
+        error:
+          $ref: '#/components/schemas/Err'
+        data:
+          description: The payload on success.
+    Err:
+      type: object
+      description: The error part of the envelope.
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Human-readable error message.
+    AuditLine:
+      description: One audit line per gateway decision. The schema is published in audit.schema.json.
+      $ref: './audit.schema.json'
+    DenyResponse:
+      description: >-
+        The envelope of an audited gateway refusal. It adds the audit reason and the audit line ID. It
+        carries no data, and error.message is the fixed public message of the reason.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+      type: object
+      required: [reason, audit_id]
+      properties:
+        reason:
+          type: string
+          description: The audit reason of the deny. It is never granted.
+          enum: [unauthenticated, not_granted, cross_user, grant_expired, spawn_not_allowed, budget_exhausted, tool_call_limit, spawn_limit]
+        audit_id:
+          type: string
+          minLength: 1
+          description: The ID of the audit line that records this deny.
+    PingResponse:
+      type: object
+      description: The ping payload.
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Always pong.
+    PingEnvelope:
+      description: Envelope with a PingResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PingResponse'
+    Message:
+      type: object
+      description: One chat message.
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          description: Who wrote the message.
+          enum: [system, user, assistant, tool]
+        content:
+          type: string
+          description: The message text.
+        tool_call_id:
+          type: string
+          description: On a tool message, the ID of the tool call it answers.
+        tool_calls:
+          type: array
+          description: On an assistant message, the tool calls the model asked for.
+          items:
+            $ref: '#/components/schemas/ToolCall'
+    ToolSpec:
+      type: object
+      description: A tool the model may call.
+      required: [name, description, input_schema]
+      properties:
+        name:
+          type: string
+          description: The tool name.
+        description:
+          type: string
+          description: What the tool does, for the model.
+        input_schema:
+          type: object
+          description: A JSON Schema object for the tool arguments.
+    ToolCall:
+      type: object
+      description: One tool call the model asked for.
+      required: [id, name, args]
+      properties:
+        id:
+          type: string
+          description: The tool call ID.
+        name:
+          type: string
+          description: The tool name.
+        args:
+          type: object
+          description: The tool arguments, free-form per tool.
+    Usage:
+      type: object
+      description: Tokens and cost charged for one model turn.
+      required: [tokens_in, tokens_out, cost_usd]
+      properties:
+        tokens_in:
+          type: integer
+          minimum: 0
+          description: Input tokens.
+        tokens_out:
+          type: integer
+          minimum: 0
+          description: Output tokens.
+        cost_usd:
+          type: number
+          minimum: 0
+          description: Cost in US dollars.
+    ModelCompleteRequest:
+      type: object
+      description: One model turn.
+      required: [messages, tools]
+      properties:
+        messages:
+          type: array
+          description: The conversation so far.
+          items:
+            $ref: '#/components/schemas/Message'
+        tools:
+          type: array
+          description: The tools the model may call.
+          items:
+            $ref: '#/components/schemas/ToolSpec'
+    ModelCompleteResponse:
+      type: object
+      description: >-
+        The model's reply. The top-level tool_calls is authoritative, and message.tool_calls is never
+        set in a response.
+      required: [message, tool_calls, usage]
+      properties:
+        message:
+          description: The model's message, without tool_calls.
+          allOf:
+            - $ref: '#/components/schemas/Message'
+          not:
+            required: [tool_calls]
+        tool_calls:
+          type: array
+          description: The tool calls the model asked for, the authoritative list. Empty when it asked for none.
+          items:
+            $ref: '#/components/schemas/ToolCall'
+        usage:
+          $ref: '#/components/schemas/Usage'
+    ModelCompleteEnvelope:
+      description: Envelope with a ModelCompleteResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ModelCompleteResponse'
+    ToolCallRequest:
+      type: object
+      description: One tool call.
+      required: [args, idempotency_key]
+      properties:
+        args:
+          type: object
+          description: The tool arguments, free-form per tool.
+        idempotency_key:
+          type: string
+          description: >-
+            Key that makes a retried call safe. For a payout the gateway ignores it and sets the provider
+            Idempotency-Key to the agent's verified workflow ID.
+    ToolResult:
+      type: object
+      description: >-
+        The scrubbed tool result. Other fields are free-form per tool. A provider 409 on a payout is
+        ok true with duplicate true.
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+          description: False when the tool ran and failed.
+        error:
+          type: string
+          description: >-
+            Why the tool failed, for example payment_method_inactive for a payout, or one of
+            command_not_allowed, invalid_args, timeout, output_limit, exit_nonzero and exec_failed for an
+            executor tool.
+      additionalProperties: true
+    ToolCallResponse:
+      type: object
+      description: The tool call result.
+      required: [result]
+      properties:
+        result:
+          $ref: '#/components/schemas/ToolResult'
+    ToolCallEnvelope:
+      description: Envelope with a ToolCallResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ToolCallResponse'
+    SpawnRequest:
+      type: object
+      description: A request to spawn one sub-agent.
+      required: [role, context]
+      properties:
+        role:
+          type: string
+          description: >-
+            The role to spawn. Any string is accepted here. A role the caller may not spawn, or one
+            outside the catalog, is a 403 spawn_not_allowed.
+        context:
+          type: object
+          description: Dynamic context for the sub-agent.
+    SpawnResponse:
+      type: object
+      description: The finished sub-agent.
+      required: [agent_id, result]
+      properties:
+        agent_id:
+          type: string
+          description: The sub-agent's ID.
+        result:
+          type: object
+          description: The sub-agent's final result.
+    SpawnEnvelope:
+      description: Envelope with a SpawnResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/SpawnResponse'
+    StepResult:
+      type: object
+      description: The recorded result of one step.
+      required: [step, result]
+      properties:
+        step:
+          type: integer
+          minimum: 1
+          description: The step number.
+        result:
+          type: object
+          description: The step result.
+    SelfStateResponse:
+      type: object
+      description: The calling agent's progress.
+      required: [last_completed_step, results]
+      properties:
+        last_completed_step:
+          type: integer
+          minimum: 0
+          description: The last completed step. Zero means none.
+        results:
+          type: array
+          description: The recorded step results, oldest first.
+          items:
+            $ref: '#/components/schemas/StepResult'
+    SelfStateEnvelope:
+      description: Envelope with a SelfStateResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/SelfStateResponse'
+    RecordStepRequest:
+      type: object
+      description: One completed step.
+      required: [step, result]
+      properties:
+        step:
+          type: integer
+          minimum: 1
+          description: The step number.
+        result:
+          type: object
+          description: The step result.

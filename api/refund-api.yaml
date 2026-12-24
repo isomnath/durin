@@ -1,0 +1,409 @@
+openapi: 3.1.0
+info:
+  title: Durin refund API
+  version: 1.0.0
+  description: >-
+    The refund API on the durin API listener (port 8080). One request is one user and one order.
+    The refund ID is the workflow ID refund-{user_id}-{order_id}, which is also the idempotency key.
+    Every response uses the BaseResponse envelope. The x-durin-status extension names the status
+    constants a response can carry, because the wire envelope carries no constant name.
+servers:
+  - url: http://localhost:8080
+    description: Local run or a port-forward to the durin Service.
+tags:
+  - name: health
+    description: Liveness probe.
+  - name: refunds
+    description: Start a refund and read its status.
+paths:
+  /ping:
+    get:
+      operationId: ping
+      summary: Liveness probe
+      description: Answers pong. Takes no credentials.
+      tags: [health]
+      responses:
+        '200':
+          description: The listener is up.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PingEnvelope'
+              example: {"success": true, "data": {"message": "pong"}}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /refunds:
+    post:
+      operationId: createRefund
+      summary: Start a refund or join the running one
+      description: >-
+        Starts the refund workflow for the user and order. A duplicate request for a running
+        workflow joins it and returns the same refund ID with joined set to true. After a failed
+        run a new request starts a new run. A refund that has already completed is a conflict.
+      tags: [refunds]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRefundRequest'
+            example: {"user_id": "user-a", "order_id": "order-1", "ticket_text": "Please refund my order."}
+      responses:
+        '202':
+          description: The workflow was started or joined.
+          x-durin-status: [SUCCESS_ACCEPTED]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateRefundEnvelope'
+              examples:
+                newRun:
+                  summary: A new run
+                  value: {"success": true, "data": {"refund_id": "refund-user-a-order-2", "status": "running", "joined": false}}
+                joinedRun:
+                  summary: A duplicate that joined the running workflow
+                  value: {"success": true, "data": {"refund_id": "refund-user-a-order-2", "status": "running", "joined": true}}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          description: A refund for this user and order has already completed.
+          x-durin-status: [ERROR_CONFLICT]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+              example: {"success": false, "error": {"message": "refund refund-user-a-order-1 already completed"}}
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/WorkflowUnavailable'
+  /refunds/{id}:
+    get:
+      operationId: getRefund
+      summary: Read a refund's status
+      description: >-
+        The workflow status from a Temporal query: the steps so far, each agent with its role,
+        state, tokens used against budget and cost, and the payout outcome once the refund is
+        settled. An ID outside the pattern answers 404 like an unknown refund.
+      tags: [refunds]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The refund ID, which is the workflow ID refund-{user_id}-{order_id}.
+          schema:
+            type: string
+            maxLength: 39
+            pattern: '^refund-user-[a-z0-9]{1,10}-order-[a-z0-9]{1,10}$'
+      responses:
+        '200':
+          description: The refund status.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundStatusEnvelope'
+        '404':
+          description: No refund has this ID, or the ID is outside the pattern.
+          x-durin-status: [ERROR_NOT_FOUND]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+              examples:
+                unknownRefund:
+                  summary: No workflow has this ID
+                  value: {"success": false, "error": {"message": "refund refund-user-a-order-9 not found"}}
+                malformedID:
+                  summary: An ID outside the pattern, here an 11-character order suffix
+                  value: {"success": false, "error": {"message": "refund refund-user-a-order-12345678901 not found"}}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/WorkflowUnavailable'
+components:
+  responses:
+    BadRequest:
+      description: >-
+        The body is not valid JSON, a field is missing or invalid, or the user is in no policy tenant.
+        The checks run in the order of the examples and the first failure answers. No workflow starts.
+      x-durin-status: [ERROR_BAD_REQUEST]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          examples:
+            invalidBody:
+              summary: The body is not a JSON object of the request shape
+              value: {"success": false, "error": {"message": "invalid request body"}}
+            userIDRequired:
+              summary: user_id is missing or empty
+              value: {"success": false, "error": {"message": "user_id is required"}}
+            orderIDRequired:
+              summary: order_id is missing or empty
+              value: {"success": false, "error": {"message": "order_id is required"}}
+            userIDInvalid:
+              summary: user_id is outside its pattern
+              value: {"success": false, "error": {"message": "user_id is invalid"}}
+            orderIDInvalid:
+              summary: order_id is outside its pattern
+              value: {"success": false, "error": {"message": "order_id is invalid"}}
+            ticketTextTooLong:
+              summary: ticket_text has more than 2000 characters
+              value: {"success": false, "error": {"message": "ticket_text is longer than 2000 characters"}}
+            userNotInTenant:
+              summary: The user is in no tenant of the policy file
+              value: {"success": false, "error": {"message": "user_id user-zz is in no tenant"}}
+    NotFound:
+      description: The route or the refund does not exist.
+      x-durin-status: [ERROR_NOT_FOUND]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "route /no-such-route not found"}}
+    MethodNotAllowed:
+      description: The route exists but not for this method.
+      x-durin-status: [ERROR_METHOD_NOT_ALLOWED]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "method POST not allowed on /ping"}}
+    WorkflowUnavailable:
+      description: The Temporal workflow service is unreachable. durin itself is up.
+      x-durin-status: [ERROR_UPSTREAM_UNAVAILABLE]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "workflow service unavailable"}}
+    InternalServerError:
+      description: An unexpected failure, including a recovered panic.
+      x-durin-status: [ERROR_INTERNAL_SERVER]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "internal server error"}}
+  schemas:
+    BaseResponse:
+      type: object
+      description: The envelope of every response. On success error is absent, on failure data is absent.
+      required: [success]
+      properties:
+        success:
+          type: boolean
+          description: True on success.
+        error:
+          $ref: '#/components/schemas/Err'
+        data:
+          description: The payload on success.
+    Err:
+      type: object
+      description: The error part of the envelope.
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Human-readable error message.
+    PingResponse:
+      type: object
+      description: The ping payload.
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Always pong.
+    PingEnvelope:
+      description: Envelope with a PingResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PingResponse'
+    CreateRefundRequest:
+      type: object
+      description: A refund request for one user and one order.
+      required: [user_id, order_id]
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          maxLength: 15
+          pattern: '^user-[a-z0-9]{1,10}$'
+          description: >-
+            The user asking for the refund. The pattern keeps the workflow ID refund-{user_id}-{order_id}
+            unambiguous. No code parses the IDs back out of refund_id.
+        order_id:
+          type: string
+          minLength: 1
+          maxLength: 16
+          pattern: '^order-[a-z0-9]{1,10}$'
+          description: The order to refund.
+        ticket_text:
+          type: string
+          maxLength: 2000
+          description: >-
+            Free text from the support ticket, at most 2000 characters. Untrusted input passed to the
+            agents.
+    CreateRefundResponse:
+      type: object
+      description: The started or joined refund.
+      required: [refund_id, status, joined]
+      properties:
+        refund_id:
+          type: string
+          maxLength: 39
+          pattern: '^refund-user-[a-z0-9]{1,10}-order-[a-z0-9]{1,10}$'
+          description: The workflow ID refund-{user_id}-{order_id}.
+        status:
+          $ref: '#/components/schemas/RefundState'
+        joined:
+          type: boolean
+          description: True when the request joined a workflow that was already running.
+    CreateRefundEnvelope:
+      description: Envelope with a CreateRefundResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/CreateRefundResponse'
+    RefundState:
+      type: string
+      description: >-
+        The refund workflow state. A refund is completed only when its coordinator ended without
+        being stopped and it has an outcome. Otherwise it is failed, and a new request reruns it.
+      enum: [running, completed, failed]
+    AgentState:
+      type: string
+      description: An agent's state. The value cut_off means its token budget was spent.
+      enum: [starting, running, completed, failed, cut_off]
+    RefundStatusResponse:
+      type: object
+      description: The refund status, its steps and its agents.
+      required: [status, steps, agents]
+      properties:
+        status:
+          $ref: '#/components/schemas/RefundState'
+        steps:
+          type: array
+          description: Every gateway decision so far, oldest first.
+          items:
+            $ref: '#/components/schemas/StepRow'
+        agents:
+          type: array
+          description: Every agent the workflow started.
+          items:
+            $ref: '#/components/schemas/AgentRow'
+        outcome:
+          $ref: '#/components/schemas/RefundOutcome'
+    RefundOutcome:
+      type: object
+      description: >-
+        The settled payout. Present only once a refund agent reported a successful payout result
+        and the gateway's audit step shows that payout call allowed, absent otherwise. The result
+        fields are the ones the refund agent reported. A refund that completed always has it. A
+        failed refund has it when a payout was reported before the refund failed.
+      required: [paid, payment_method_id, payout_id]
+      properties:
+        paid:
+          type: boolean
+          const: true
+          description: Always true, an outcome exists only for a reported, allowed payout.
+        payment_method_id:
+          type: string
+          description: >-
+            The payment method paid. Empty when the only payout result was the provider's duplicate
+            answer for this refund, as on a rerun of a failed refund that had already paid.
+        payout_id:
+          type: string
+          description: The provider's payout ID. Empty in the same duplicate case.
+    RefundStatusEnvelope:
+      description: Envelope with a RefundStatusResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/RefundStatusResponse'
+    StepRow:
+      type: object
+      description: One step, with the audit line field names.
+      required: [ts, audit_id, agent_id, role, kind, target, decision, reason, tokens_in, tokens_out]
+      properties:
+        ts:
+          type: string
+          format: date-time
+          description: Time of the decision.
+        audit_id:
+          type: string
+          description: The audit line ID.
+        agent_id:
+          type: string
+          description: The agent that made the call.
+        role:
+          type: string
+          description: The agent's role.
+          enum: [coordinator, validator, refund, comms, resolution]
+        kind:
+          type: string
+          description: A model turn, a tool call or a spawn.
+          enum: [model, tool, spawn]
+        target:
+          type: string
+          description: The model tier, the tool name or the requested role.
+        decision:
+          type: string
+          description: The gateway decision.
+          enum: [allow, deny]
+        reason:
+          type: string
+          description: The audit reason.
+          enum: [granted, unauthenticated, not_granted, cross_user, grant_expired, spawn_not_allowed, budget_exhausted, tool_call_limit, spawn_limit]
+        tokens_in:
+          type: integer
+          minimum: 0
+          description: Input tokens charged.
+        tokens_out:
+          type: integer
+          minimum: 0
+          description: Output tokens charged.
+    AgentRow:
+      type: object
+      description: One agent of the workflow.
+      required: [agent_id, role, state, tokens_used, token_budget, cost_usd]
+      properties:
+        agent_id:
+          type: string
+          description: The agent ID.
+        role:
+          type: string
+          description: The agent's role.
+          enum: [coordinator, validator, refund, comms, resolution]
+        state:
+          $ref: '#/components/schemas/AgentState'
+        tokens_used:
+          type: integer
+          minimum: 0
+          description: Tokens spent so far.
+        token_budget:
+          type: integer
+          minimum: 0
+          description: Tokens the agent may spend.
+        cost_usd:
+          type: number
+          minimum: 0
+          description: Cost so far in US dollars.

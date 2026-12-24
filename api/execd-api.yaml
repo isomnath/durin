@@ -1,0 +1,261 @@
+openapi: 3.1.0
+info:
+  title: Durin executor daemon (execd) API
+  version: 1.0.0
+  description: >-
+    The run API of execd, the daemon inside each executor pod (exec-scripts, exec-cli and exec-egress in
+    the durin-exec namespace, one spec for all three Services). Only durin calls it, and the mesh enforces
+    that, so the API has no application auth. Each executor kind has its own allowlist. A run uses
+    one fixed argv per tool with no shell, in the agent's own folder, with a timeout and an output cap.
+    A run that is refused or fails is still a 200 with data.ok false and data.error set
+    to one of the executor error codes. Every response uses the BaseResponse envelope. The
+    x-durin-status extension names the status constants a response can carry.
+servers:
+  - url: http://exec-cli.durin-exec.svc.cluster.local:8080
+    description: >-
+      The exec-cli Service inside the kind cluster. exec-scripts and exec-egress serve the same API on
+      http://exec-scripts.durin-exec.svc.cluster.local:8080 and http://exec-egress.durin-exec.svc.cluster.local:8080.
+tags:
+  - name: health
+    description: Liveness probe.
+  - name: run
+    description: One tool run.
+paths:
+  /ping:
+    get:
+      operationId: ping
+      summary: Liveness probe
+      description: Answers pong. Takes no credentials.
+      tags: [health]
+      security: []
+      responses:
+        '200':
+          description: The daemon is up.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PingEnvelope'
+              example: {"success": true, "data": {"message": "pong"}}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /v1/run:
+    post:
+      operationId: runTool
+      summary: Run one tool
+      description: >-
+        Runs one tool from this executor's allowlist for one agent. The body is an ExecRequest. The
+        gateway sends every credential as a request header, never in the body. The only credential
+        header is X-API-Key, which exec-egress writes into the curl config on stdin for a curl call to the
+        mock provider. Every run and every refusal by the allowlist or the argument rules is a 200 whose
+        data is an ExecResult. A body that is not JSON, is over 1 MiB, has an unknown top-level field or
+        has an empty tool is a 400 with the message invalid request body. An agent_id outside
+        ^[a-z0-9][a-z0-9-]{0,62}$ is a 400 with the message invalid agent_id. A 400 creates and runs
+        nothing.
+      tags: [run]
+      security: []
+      parameters:
+        - name: X-API-Key
+          in: header
+          required: false
+          description: >-
+            The mock provider key the gateway injects for a curl call. Used only by exec-egress. Never
+            logged, never on an argv and never in a file.
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecRequest'
+            example: {"agent_id": "refund-user-a-order-1-validator-1", "workflow_id": "refund-user-a-order-1", "tool": "python", "args": {"script": "order_lookup", "user_id": "user-a", "order_id": "order-1"}, "idempotency_key": "refund-user-a-order-1"}
+      responses:
+        '200':
+          description: The tool ran or was refused. Check data.ok for the outcome.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecResultEnvelope'
+              examples:
+                succeeded:
+                  summary: order_lookup ran in exec-scripts
+                  value: {"success": true, "data": {"ok": true, "exit_code": 0, "stdout": "{\"amount_cents\":2500,\"currency\":\"EUR\",\"found\":true,\"order_id\":\"order-1\",\"payment_method_id\":\"pm-a-card\",\"user_id\":\"user-a\"}\n", "stderr": ""}}
+                command_not_allowed:
+                  summary: The tool is not in this executor's allowlist, so nothing ran
+                  value: {"success": true, "data": {"ok": false, "error": "command_not_allowed", "exit_code": -1, "stdout": "", "stderr": ""}}
+                invalid_args:
+                  summary: An argument broke its key list, pattern or size cap, so nothing ran
+                  value: {"success": true, "data": {"ok": false, "error": "invalid_args", "exit_code": -1, "stdout": "", "stderr": ""}}
+                timeout:
+                  summary: The run passed the run timeout and its process group was killed
+                  value: {"success": true, "data": {"ok": false, "error": "timeout", "exit_code": -1, "stdout": "", "stderr": ""}}
+                exit_nonzero:
+                  summary: The process exited with a non-zero code
+                  value: {"success": true, "data": {"ok": false, "error": "exit_nonzero", "exit_code": 2, "stdout": "", "stderr": "missing key order_id\n"}}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+components:
+  responses:
+    BadRequest:
+      description: >-
+        The body is not JSON, is over 1 MiB, has an unknown top-level field or an empty tool, or the
+        agent_id is outside its pattern. Nothing is created or run.
+      x-durin-status: [ERROR_BAD_REQUEST]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          examples:
+            invalid_request_body:
+              summary: The body is not a valid ExecRequest
+              value: {"success": false, "error": {"message": "invalid request body"}}
+            invalid_agent_id:
+              summary: The agent_id is outside ^[a-z0-9][a-z0-9-]{0,62}$
+              value: {"success": false, "error": {"message": "invalid agent_id"}}
+    NotFound:
+      description: The route does not exist.
+      x-durin-status: [ERROR_NOT_FOUND]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "route /no-such-route not found"}}
+    MethodNotAllowed:
+      description: The route exists but not for this method.
+      x-durin-status: [ERROR_METHOD_NOT_ALLOWED]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "method POST not allowed on /ping"}}
+    InternalServerError:
+      description: An unexpected failure, including a recovered panic.
+      x-durin-status: [ERROR_INTERNAL_SERVER]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "internal server error"}}
+  schemas:
+    BaseResponse:
+      type: object
+      description: The envelope of every response. On success error is absent, on failure data is absent.
+      required: [success]
+      properties:
+        success:
+          type: boolean
+          description: True on success.
+        error:
+          $ref: '#/components/schemas/Err'
+        data:
+          description: The payload on success.
+    Err:
+      type: object
+      description: The error part of the envelope.
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Human-readable error message.
+    PingResponse:
+      type: object
+      description: The ping payload.
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Always pong.
+    PingEnvelope:
+      description: Envelope with a PingResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PingResponse'
+    ExecRequest:
+      type: object
+      description: >-
+        One tool run. The gateway builds it from a granted tool call. It never carries a credential: each
+        credential travels as a request header. Each tool's argument keys and patterns are fixed by
+        execd. A key outside the tool's list is an ExecResult with invalid_args,
+        not a 400.
+      required: [agent_id, tool]
+      additionalProperties: false
+      properties:
+        agent_id:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
+          description: The verified agent ID. The agent's folder is built only from it.
+        workflow_id:
+          type: string
+          description: The verified workflow ID, logged as a field of the run line.
+        tool:
+          type: string
+          minLength: 1
+          description: The tool name. A name outside this executor's allowlist is command_not_allowed.
+        args:
+          type: object
+          additionalProperties: true
+          description: The tool arguments, free-form on the wire and checked per tool by execd.
+        idempotency_key:
+          type: string
+          description: Set by the gateway to the verified workflow ID. execd does not use it.
+    ExecErrorCode:
+      type: string
+      description: >-
+        Why a run failed or was refused. command_not_allowed and invalid_args mean nothing ran
+        (exit_code -1). timeout and output_limit mean the process group was killed (exit_code -1).
+        exit_nonzero carries the process exit code. The gateway maps any other value to exec_failed.
+      enum: [command_not_allowed, invalid_args, timeout, output_limit, exit_nonzero]
+    ExecResult:
+      type: object
+      description: >-
+        The outcome of one run. ok true never carries error. ok false always carries one of the executor
+        error codes. stdout and stderr are each truncated to the output limit.
+      required: [ok, exit_code, stdout, stderr]
+      additionalProperties: false
+      properties:
+        ok:
+          type: boolean
+          description: True when the process ran and exited 0.
+        error:
+          $ref: '#/components/schemas/ExecErrorCode'
+        exit_code:
+          type: integer
+          minimum: -1
+          description: The process exit code, or -1 when nothing ran or the process group was killed.
+        stdout:
+          type: string
+          description: The process stdout, at most the output limit.
+        stderr:
+          type: string
+          description: The process stderr, at most the output limit.
+      if:
+        properties:
+          ok:
+            const: true
+      then:
+        not:
+          required: [error]
+      else:
+        required: [error]
+    ExecResultEnvelope:
+      description: Envelope with an ExecResult.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/ExecResult'

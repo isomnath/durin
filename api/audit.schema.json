@@ -1,0 +1,226 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/isomnath/durin/api/audit.schema.json",
+  "title": "AuditLine",
+  "description": "One JSON line per gateway decision, allowed or denied. Written to stdout and to the in-memory ring that make audit reads.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ts",
+    "audit_id",
+    "workflow_id",
+    "agent_id",
+    "role",
+    "tenant",
+    "user",
+    "kind",
+    "target",
+    "decision",
+    "reason",
+    "tokens_in",
+    "tokens_out"
+  ],
+  "properties": {
+    "ts": {
+      "description": "Time of the decision in RFC 3339 form.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "audit_id": {
+      "description": "Identifier the auditor assigns to this line. Deny envelopes return it as audit_id.",
+      "type": "string",
+      "minLength": 1
+    },
+    "workflow_id": {
+      "description": "Workflow ID refund-{user_id}-{order_id}, or unknown when the caller is not authenticated.",
+      "type": "string",
+      "pattern": "^(refund-.+-.+|unknown)$"
+    },
+    "agent_id": {
+      "description": "Agent that made the call, or unknown when the caller is not authenticated.",
+      "type": "string",
+      "minLength": 1
+    },
+    "role": {
+      "description": "Role of the calling agent. The value unknown appears only on an unauthenticated line.",
+      "type": "string",
+      "enum": [
+        "coordinator",
+        "validator",
+        "refund",
+        "comms",
+        "resolution",
+        "unknown"
+      ]
+    },
+    "tenant": {
+      "description": "Tenant of the user the agent works for, or unknown when the caller is not authenticated.",
+      "type": "string",
+      "minLength": 1
+    },
+    "user": {
+      "description": "User the agent works for, or unknown when the caller is not authenticated.",
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "description": "What the agent asked for: a model turn, a tool call or a spawn.",
+      "type": "string",
+      "enum": [
+        "model",
+        "tool",
+        "spawn"
+      ]
+    },
+    "target": {
+      "description": "The tool name for a tool call, the tier (small or large) for a model call, the requested role for a spawn, each at most 64 bytes. unknown on an unauthenticated model call. Tool arguments are not audited, they stay in the Temporal step history.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "decision": {
+      "description": "The gateway decision.",
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny"
+      ]
+    },
+    "reason": {
+      "description": "Closed reason list. An allow always has granted, a deny never does.",
+      "type": "string",
+      "enum": [
+        "granted",
+        "unauthenticated",
+        "not_granted",
+        "cross_user",
+        "grant_expired",
+        "spawn_not_allowed",
+        "budget_exhausted",
+        "tool_call_limit",
+        "spawn_limit"
+      ]
+    },
+    "tokens_in": {
+      "description": "Input tokens charged for this call. Zero for tool and spawn calls and for denies.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "tokens_out": {
+      "description": "Output tokens charged for this call. Zero for tool and spawn calls and for denies.",
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "const": "allow"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "const": "granted"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "const": "deny"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "not": {
+              "const": "granted"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "const": "unauthenticated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "decision": {
+            "const": "deny"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "const": "unauthenticated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "agent_id": {
+            "const": "unknown"
+          },
+          "role": {
+            "const": "unknown"
+          },
+          "tenant": {
+            "const": "unknown"
+          },
+          "user": {
+            "const": "unknown"
+          },
+          "workflow_id": {
+            "const": "unknown"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "const": "unknown"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "const": "unauthenticated"
+          }
+        }
+      }
+    }
+  ]
+}

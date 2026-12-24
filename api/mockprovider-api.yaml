@@ -1,0 +1,359 @@
+openapi: 3.1.0
+info:
+  title: Durin mock payment provider API
+  version: 1.0.0
+  description: >-
+    The mock payment provider, a separate Go module and pod that stands in for an external system.
+    Every call except /ping needs the X-API-Key header. Agents never see the key: the gateway injects it
+    on payout calls and on exec-egress curl calls. POST /payouts takes an Idempotency-Key
+    equal to the workflow ID refund-{user_id}-{order_id} and refuses a second payout on it. Every
+    response uses the BaseResponse envelope. The x-durin-status values come from the mock provider's
+    own status list.
+servers:
+  - url: http://mockprovider.durin-exec.svc.cluster.local:8080
+    description: The mockprovider Service inside the kind cluster.
+tags:
+  - name: health
+    description: Liveness probe.
+  - name: payment-methods
+    description: A user's saved payment methods.
+  - name: payouts
+    description: Payouts and the payout count per idempotency key.
+paths:
+  /ping:
+    get:
+      operationId: ping
+      summary: Liveness probe
+      description: Answers pong. Takes no key.
+      tags: [health]
+      security: []
+      responses:
+        '200':
+          description: The provider is up.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PingEnvelope'
+              example: {"success": true, "data": {"message": "pong"}}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+  /users/{id}/payment-methods:
+    get:
+      operationId: listPaymentMethods
+      summary: List a user's saved payment methods
+      description: Returns every saved payment method of the user with its type and status.
+      tags: [payment-methods]
+      security:
+        - apiKey: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The user ID.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The user's payment methods.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentMethodsEnvelope'
+              example: {"success": true, "data": {"user_id": "user-a", "payment_methods": [{"id": "pm-a-card", "type": "card", "status": "active"}, {"id": "pm-a-card-expired", "type": "card", "status": "expired"}, {"id": "pm-a-wallet", "type": "wallet", "status": "active"}]}}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /payouts:
+    post:
+      operationId: createPayout
+      summary: Pay out a refund
+      description: >-
+        Pays the refund for one user and order to one payment method. A second payout on the same
+        Idempotency-Key is refused. A payout to an inactive method, such as an expired card, is refused.
+        A payout to a payment_method_id that is not one of user_id's saved payment methods is refused with
+        a 422 whose error message is exactly payment_method_not_owned. Only a 200 consumes the Idempotency-Key. A 400, 401 or 422 does not, so a retry on the same key
+        to another payment method can still succeed. The gateway maps a 409 to a tool result
+        {ok: true, duplicate: true}.
+      tags: [payouts]
+      security:
+        - apiKey: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: The workflow ID refund-{user_id}-{order_id}.
+          schema:
+            type: string
+            pattern: '^refund-.+-.+$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayoutRequest'
+            example: {"user_id": "user-a", "order_id": "order-2", "payment_method_id": "pm-a-wallet"}
+      responses:
+        '200':
+          description: The payout was made.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutEnvelope'
+              example: {"success": true, "data": {"payout_id": "po-1", "idempotency_key": "refund-user-a-order-2", "payment_method_id": "pm-a-wallet"}}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: A payout was already made on this Idempotency-Key, that is an earlier call on it returned 200.
+          x-durin-status: [ERROR_DUPLICATE_PAYOUT]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+              example: {"success": false, "error": {"message": "payout already made for refund-user-a-order-1"}}
+        '422':
+          description: >-
+            The payment method is not active, for example an expired card, or it is not owned by user_id.
+            A not-owned method always carries the fixed error message payment_method_not_owned, so a caller
+            can tell the two apart without reading free text. Neither case consumes the Idempotency-Key.
+          x-durin-status: [ERROR_PAYMENT_METHOD_INACTIVE, ERROR_PAYMENT_METHOD_NOT_OWNED]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+              examples:
+                inactive:
+                  summary: The payment method is not active
+                  value: {"success": false, "error": {"message": "payment method pm-a-card-expired is not active"}}
+                not_owned:
+                  summary: The payment method is not one of the user's
+                  value: {"success": false, "error": {"message": "payment_method_not_owned"}}
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    get:
+      operationId: countPayouts
+      summary: Count payouts per idempotency key
+      description: Returns how many payouts were made on one key. The tests use it to prove one payout per refund.
+      tags: [payouts]
+      security:
+        - apiKey: []
+      parameters:
+        - name: idempotency_key
+          in: query
+          required: true
+          description: The workflow ID refund-{user_id}-{order_id}.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The payout count for the key.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutCountEnvelope'
+              example: {"success": true, "data": {"idempotency_key": "refund-user-a-order-2", "count": 1}}
+        '400':
+          description: The idempotency_key query parameter is missing.
+          x-durin-status: [ERROR_BAD_REQUEST]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+              examples:
+                missing_idempotency_key:
+                  summary: idempotency_key is required
+                  value: {"success": false, "error": {"message": "idempotency_key is required"}}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+components:
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: The MOCKPROVIDER_API_KEY secret, injected by the gateway and never seen by an agent.
+  responses:
+    BadRequest:
+      description: The body is not valid JSON or a required field is missing.
+      x-durin-status: [ERROR_BAD_REQUEST]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "payment_method_id is required"}}
+    Unauthorized:
+      description: The X-API-Key header is missing or wrong.
+      x-durin-status: [ERROR_UNAUTHORIZED]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "invalid api key"}}
+    NotFound:
+      description: The route or the user does not exist.
+      x-durin-status: [ERROR_NOT_FOUND]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "route /no-such-route not found"}}
+    MethodNotAllowed:
+      description: The route exists but not for this method.
+      x-durin-status: [ERROR_METHOD_NOT_ALLOWED]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "method POST not allowed on /ping"}}
+    InternalServerError:
+      description: An unexpected failure, including a recovered panic.
+      x-durin-status: [ERROR_INTERNAL_SERVER]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "internal server error"}}
+  schemas:
+    BaseResponse:
+      type: object
+      description: The envelope of every response. On success error is absent, on failure data is absent.
+      required: [success]
+      properties:
+        success:
+          type: boolean
+          description: True on success.
+        error:
+          $ref: '#/components/schemas/Err'
+        data:
+          description: The payload on success.
+    Err:
+      type: object
+      description: The error part of the envelope.
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Human-readable error message.
+    PingResponse:
+      type: object
+      description: The ping payload.
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Always pong.
+    PingEnvelope:
+      description: Envelope with a PingResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PingResponse'
+    PaymentMethod:
+      type: object
+      description: One saved payment method.
+      required: [id, type, status]
+      properties:
+        id:
+          type: string
+          description: The payment method ID.
+        type:
+          type: string
+          description: The kind of method.
+          enum: [card, wallet]
+        status:
+          type: string
+          description: Whether a payout to this method can succeed.
+          enum: [active, expired]
+    PaymentMethodsResponse:
+      type: object
+      description: A user's payment methods.
+      required: [user_id, payment_methods]
+      properties:
+        user_id:
+          type: string
+          description: The user ID.
+        payment_methods:
+          type: array
+          description: The saved payment methods.
+          items:
+            $ref: '#/components/schemas/PaymentMethod'
+    PaymentMethodsEnvelope:
+      description: Envelope with a PaymentMethodsResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PaymentMethodsResponse'
+    PayoutRequest:
+      type: object
+      description: One payout.
+      required: [user_id, order_id, payment_method_id]
+      properties:
+        user_id:
+          type: string
+          description: The user to pay.
+        order_id:
+          type: string
+          description: The refunded order.
+        payment_method_id:
+          type: string
+          description: The payment method to pay to.
+    PayoutResponse:
+      type: object
+      description: The payout that was made.
+      required: [payout_id, idempotency_key, payment_method_id]
+      properties:
+        payout_id:
+          type: string
+          description: The payout ID.
+        idempotency_key:
+          type: string
+          description: The key the payout was made on.
+        payment_method_id:
+          type: string
+          description: The payment method that was paid.
+    PayoutEnvelope:
+      description: Envelope with a PayoutResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PayoutResponse'
+    PayoutCountResponse:
+      type: object
+      description: The payout count for one key.
+      required: [idempotency_key, count]
+      properties:
+        idempotency_key:
+          type: string
+          description: The key.
+        count:
+          type: integer
+          minimum: 0
+          description: Payouts made on the key.
+    PayoutCountEnvelope:
+      description: Envelope with a PayoutCountResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PayoutCountResponse'

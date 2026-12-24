@@ -1,0 +1,161 @@
+openapi: 3.1.0
+info:
+  title: Durin ops API
+  version: 1.0.0
+  description: >-
+    The operator endpoints on the durin metrics listener (port 9090). Agents cannot reach this listener:
+    Istio admits only VictoriaMetrics, and an operator reaches it through a port-forward. GET /audit
+    serves the gateway's in-memory audit ring for make audit. The Prometheus /metrics endpoint is served on
+    the same listener and is not part of this contract. Every response uses the BaseResponse envelope. The
+    x-durin-status extension names the status constants a response can carry.
+servers:
+  - url: http://durin.durin-system.svc.cluster.local:9090
+    description: The durin Service inside the kind cluster, reached through a port-forward.
+tags:
+  - name: health
+    description: Liveness probe.
+  - name: audit
+    description: The gateway audit ring.
+paths:
+  /ping:
+    get:
+      operationId: ping
+      summary: Liveness probe
+      description: Answers pong. Takes no credentials.
+      tags: [health]
+      security: []
+      responses:
+        '200':
+          description: The listener is up.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PingEnvelope'
+              example: {"success": true, "data": {"message": "pong"}}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /audit:
+    get:
+      operationId: listAuditLines
+      summary: Read the audit ring
+      description: >-
+        Returns the audit lines in the in-memory ring, oldest first. With agent_id set, only that agent's
+        lines. lines is always an array, empty when the ring holds no matching line. Read-only.
+      tags: [audit]
+      security: []
+      parameters:
+        - name: agent_id
+          in: query
+          required: false
+          description: Return only the lines of this agent.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: The matching audit lines.
+          x-durin-status: [SUCCESS_OK]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditListEnvelope'
+              examples:
+                lines:
+                  summary: One agent's lines
+                  value: {"success": true, "data": {"lines": [{"ts": "2026-12-19T21:00:02Z", "audit_id": "aud-000002", "workflow_id": "refund-user-a-order-1", "agent_id": "refund-user-a-order-1-validator-1", "role": "validator", "tenant": "acme", "user": "user-a", "kind": "tool", "target": "payout", "decision": "deny", "reason": "not_granted", "tokens_in": 0, "tokens_out": 0}]}}
+                empty:
+                  summary: The ring holds no matching line
+                  value: {"success": true, "data": {"lines": []}}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+components:
+  responses:
+    NotFound:
+      description: The route does not exist.
+      x-durin-status: [ERROR_NOT_FOUND]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "route /no-such-route not found"}}
+    MethodNotAllowed:
+      description: The route exists but not for this method.
+      x-durin-status: [ERROR_METHOD_NOT_ALLOWED]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "method POST not allowed on /ping"}}
+    InternalServerError:
+      description: An unexpected failure, including a recovered panic.
+      x-durin-status: [ERROR_INTERNAL_SERVER]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BaseResponse'
+          example: {"success": false, "error": {"message": "internal server error"}}
+  schemas:
+    BaseResponse:
+      type: object
+      description: The envelope of every response. On success error is absent, on failure data is absent.
+      required: [success]
+      properties:
+        success:
+          type: boolean
+          description: True on success.
+        error:
+          $ref: '#/components/schemas/Err'
+        data:
+          description: The payload on success.
+    Err:
+      type: object
+      description: The error part of the envelope.
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Human-readable error message.
+    PingResponse:
+      type: object
+      description: The ping payload.
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Always pong.
+    PingEnvelope:
+      description: Envelope with a PingResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/PingResponse'
+    AuditLine:
+      description: One audit line per gateway decision. The schema is published in audit.schema.json.
+      $ref: './audit.schema.json'
+    AuditListResponse:
+      type: object
+      description: The audit lines of the ring, oldest first.
+      required: [lines]
+      properties:
+        lines:
+          type: array
+          description: The matching audit lines, oldest first. Never null.
+          items:
+            $ref: '#/components/schemas/AuditLine'
+    AuditListEnvelope:
+      description: Envelope with an AuditListResponse.
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              $ref: '#/components/schemas/AuditListResponse'
