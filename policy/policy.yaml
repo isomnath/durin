@@ -1,0 +1,89 @@
+# Durin gateway policy. It validates against api/policy.schema.json (PolicyTestSuite).
+# Grants sit under roles. bash and node are listed but granted to no role, and the
+# gateway refuses to load a policy that grants either of them.
+# max_spawns caps how many children of that role one workflow may spawn. A replayed spawn gets the
+# child it got the first time and is not counted again. A spawn past it is an audited spawn_limit deny (429). Absent means no cap, so every
+# role a role may spawn sets it. The coordinator sets none: no role may spawn a coordinator. Every
+# agent of a workflow also draws on one token pool the size of the coordinator's token_budget, so more
+# children never mean more tokens for the workflow.
+version: 1
+default_max_tool_calls: 25
+tools:
+  python:
+    executor: exec-scripts
+  jq:
+    executor: exec-cli
+  pandoc:
+    executor: exec-cli
+  curl:
+    executor: exec-egress
+  payout:
+    executor: gateway
+  bash:
+    executor: exec-cli
+  node:
+    executor: exec-scripts
+roles:
+  coordinator:
+    # token_budget is also the token pool of the whole refund.
+    tier: large
+    token_budget: 90000
+    tools: []
+    may_spawn: [validator, refund, comms, resolution]
+  validator:
+    # The role sets no max_tool_calls, so default_max_tool_calls (25) applies.
+    tier: small
+    token_budget: 4000
+    tools: [python]
+    may_spawn: []
+    max_spawns: 2
+  refund:
+    tier: small
+    token_budget: 4000
+    tools: [payout]
+    may_spawn: []
+    max_spawns: 2
+  comms:
+    tier: small
+    token_budget: 4000
+    tools: [pandoc]
+    may_spawn: []
+    max_spawns: 2
+  resolution:
+    tier: large
+    token_budget: 8000
+    tools: [jq, curl]
+    may_spawn: []
+    max_spawns: 1
+    max_tool_calls: 10
+    grant_ttl_seconds: 1800
+    ends_on: refund_settled
+tenants:
+  acme:
+    users: [user-a]
+  globex:
+    users: [user-b]
+  # The swarm tenants: 100 users for the happy path load scenario, 34, 33 and 33 per tenant. They
+  # share no user and no order with the scenarios above. Each user has two orders in the order data,
+  # order-1001 to order-1200, and one active card at the mock provider.
+  initech:
+    users: [
+      user-s001, user-s002, user-s003, user-s004, user-s005, user-s006, user-s007, user-s008, user-s009, user-s010,
+      user-s011, user-s012, user-s013, user-s014, user-s015, user-s016, user-s017, user-s018, user-s019, user-s020,
+      user-s021, user-s022, user-s023, user-s024, user-s025, user-s026, user-s027, user-s028, user-s029, user-s030,
+      user-s031, user-s032, user-s033, user-s034
+    ]
+  umbrella:
+    users: [
+      user-s035, user-s036, user-s037, user-s038, user-s039, user-s040, user-s041, user-s042, user-s043, user-s044,
+      user-s045, user-s046, user-s047, user-s048, user-s049, user-s050, user-s051, user-s052, user-s053, user-s054,
+      user-s055, user-s056, user-s057, user-s058, user-s059, user-s060, user-s061, user-s062, user-s063, user-s064,
+      user-s065, user-s066, user-s067
+    ]
+  hooli:
+    users: [
+      user-s068, user-s069, user-s070, user-s071, user-s072, user-s073, user-s074, user-s075, user-s076, user-s077,
+      user-s078, user-s079, user-s080, user-s081, user-s082, user-s083, user-s084, user-s085, user-s086, user-s087,
+      user-s088, user-s089, user-s090, user-s091, user-s092, user-s093, user-s094, user-s095, user-s096, user-s097,
+      user-s098, user-s099, user-s100
+    ]
