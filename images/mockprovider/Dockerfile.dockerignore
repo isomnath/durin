@@ -1,0 +1,17 @@
+# Build context filter for images/mockprovider/Dockerfile (BuildKit reads <Dockerfile>.dockerignore, owner: mock-provider).
+# Allow-list: only the mockprovider/ module enters the context. Real config, secrets, env files and
+# kubeconfigs stay out at any depth inside it, and so do build output and test files.
+*
+!mockprovider
+**/config.yaml
+**/secrets*.yaml
+**/secrets*.yml
+**/secrets*.json
+**/secrets*.env
+**/.env
+**/.env.*
+**/kubeconfig
+**/*.kubeconfig
+mockprovider/out
+**/*.out
+**/*.test
