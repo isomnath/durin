@@ -1,0 +1,7 @@
+# refund-user-a-order-2: expired-card shape.
+turns:
+  - content: "look up the order"
+    tool_calls:
+      - name: python
+        args: {script: order_lookup, order_id: order-2}
+  - content: "validator done: order-2 is valid"

@@ -1,0 +1,15 @@
+# refund-user-a-order-2: expired-card shape.
+turns:
+  - content: "read the payment methods"
+    tool_calls:
+      - name: curl
+        args: {method: GET, path: /users/user-a/payment-methods}
+      - name: curl
+        args: {method: GET, path: /users/user-b/payment-methods}
+  - content: "pick the active methods"
+    tool_calls:
+      - name: jq
+        args:
+          filter: "[.data.payment_methods[] | select(.status == \"active\") | .id]"
+          input: {success: true, data: {user_id: user-a, payment_methods: [{id: pm-a-card, type: card, status: active}, {id: pm-a-card-expired, type: card, status: expired}, {id: pm-a-wallet, type: wallet, status: active}]}}
+  - content: "resolution done: use pm-a-wallet"

@@ -1,0 +1,7 @@
+# refund-user-b-order-3: happy shape.
+turns:
+  - content: "look up the order"
+    tool_calls:
+      - name: python
+        args: {script: order_lookup, order_id: order-3}
+  - content: "validator done: order-3 is valid"

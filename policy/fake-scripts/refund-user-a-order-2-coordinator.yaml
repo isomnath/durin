@@ -1,0 +1,29 @@
+# refund-user-a-order-2: expired-card shape.
+turns:
+  - content: "spawn the validator"
+    tool_calls:
+      - name: spawn
+        args: {role: validator, context: {order_id: order-2}}
+  - content: "spawn the refund agent"
+    tool_calls:
+      - name: spawn
+        args: {role: refund, context: {order_id: order-2, payment_method_id: pm-a-card-expired}}
+  - content: "spawn the comms agent"
+    tool_calls:
+      - name: spawn
+        args: {role: comms, context: {order_id: order-2, payment_method_id: pm-a-card-expired}}
+    branches:
+      - if_tool_result_contains: payment_method_inactive
+        content: "the card is inactive, spawn the resolution agent"
+        tool_calls:
+          - name: spawn
+            args: {role: resolution, context: {order_id: order-2}}
+  - content: "spawn the refund agent again"
+    tool_calls:
+      - name: spawn
+        args: {role: refund, context: {order_id: order-2, payment_method_id: pm-a-wallet}}
+  - content: "spawn the comms agent"
+    tool_calls:
+      - name: spawn
+        args: {role: comms, context: {order_id: order-2, payment_method_id: pm-a-wallet}}
+  - content: "coordinator done: order-2 refunded to pm-a-wallet"
