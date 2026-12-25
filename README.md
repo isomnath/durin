@@ -1,6 +1,6 @@
 # Durin
 
-Durin is a refund system in which AI agents run as Kubernetes pods. Every model call, tool call and spawn passes one authorization gateway. This repository holds the proof of concept for that gateway and the agent runtime around it, on a local kind cluster.
+Durin is an orchestration framework in which AI agents run as Kubernetes pods and every model call, tool call and spawn passes one authorization gateway. Refunds are the workload that exercises it. This repository holds the proof of concept for that gateway and the agent runtime around it, on a local kind cluster.
 
 The architecture, the diagrams and the trade-offs are in [DESIGN.md](DESIGN.md). This file tells you how to run the project, what is real, what is faked and where it falls short.
 
@@ -11,6 +11,7 @@ Read these in order. Each one is short.
 | What | Where | Why it matters |
 |---|---|---|
 | The design | [DESIGN.md](DESIGN.md) | It holds the four diagrams, the failure table and the three hardest decisions. |
+| The AI usage log | [AI_LOG.md](AI_LOG.md) | It says what AI produced, where it was overridden and what was decided without it. |
 | The enforcement point | [gateway/service.go](gateway/service.go) | One function order decides every tool call: cap, expiry, grant, user scope, inject, run, scrub, audit. |
 | The policy | [policy/policy.yaml](policy/policy.yaml) | It names each role's tier, token budget, tools and spawn caps. |
 | The refund workflow | [temporal/workflows/refund.go](temporal/workflows/refund.go) | It shows the retry rules and where a refund is settled. |
@@ -22,9 +23,10 @@ The slice is the tool call gateway. The property it claims is this: an agent pod
 
 ## Scope
 
-The candidate brief asks for a design, a proof of concept and a README.
+The candidate brief asks for an architecture proposal, a proof of concept with this README, and an AI usage log.
 
 - The design is [DESIGN.md](DESIGN.md). Its prose is at most 2000 words.
+- The AI usage log is [AI_LOG.md](AI_LOG.md).
 - The proof of concept is one vertical slice, the tool call gateway, with the agent runtime, the sandboxed executors and the refund workflow that it needs in order to be exercised end to end.
 - Kubernetes is part of the claim. The agent identity comes from a projected service account token, and the network boundary comes from Istio and NetworkPolicies. A local kind cluster was therefore the simplest option that still proves it.
 
@@ -33,6 +35,8 @@ The candidate brief asks for a design, a proof of concept and a README.
 ### Prerequisites
 
 You need Docker with at least 8 GB of memory, `kind`, `kubectl`, `istioctl`, Go 1.27, `jq`, `make`, `git` and `curl`. The scripts were written for macOS with bash 3.2 and GNU Make 3.81.
+
+Tested with kind v0.33.0, Kubernetes v1.37.0, istioctl 1.32.2 and Docker 29.10.2, on macOS (arm64).
 
 A cold start pulls the Go build image and the Temporal, Grafana, VictoriaMetrics, busybox and curl images from Docker Hub, and the distroless runtime images from `gcr.io`. It needs network access to both.
 
@@ -148,7 +152,7 @@ A refund that already completed answers 409 on a second POST, so a second pass t
 | Agent identity | Real | The gateway checks the projected token with a Kubernetes TokenReview and compares it with the Istio peer. |
 | Gateway | Real | Grants, budgets, credential injection, scrubbing and audit run on every call. Its state is in memory. |
 | Refund workflow | Real engine, dev storage | Temporal runs the workflow. It is the dev server with in-memory SQLite, so a restart loses history. |
-| Executors | Real | Python, jq, pandoc and curl run in hardened pods from a fixed argv allowlist. An agent supplies data and never code. |
+| Executors | Real | Python, jq, pandoc and curl run in hardened pods from a fixed argv allowlist. The only program an agent can write is a jq filter. |
 | Receipts | Real | The comms agent renders a PDF with pandoc. |
 | Model, default mode | Real | LM Studio on the host is the primary and the Anthropic API is the secondary. |
 | Model, fake mode | Faked | A scripted model plays the agents from [policy/fake-scripts](policy/fake-scripts). Durin refuses this mode outside the `local` and `test` environments. |
@@ -156,7 +160,7 @@ A refund that already completed answers 409 on a second POST, so a second pass t
 | Order data and cards | Faked | The orders are a seed file baked into the `exec-scripts` image, and the cards live in the mock provider's memory. |
 | Tenants and users | Faked | They are a static list in [policy/policy.yaml](policy/policy.yaml). There is no tenant onboarding. |
 | Metrics and dashboard | Real | One registry, VictoriaMetrics and a Grafana dashboard of 83 panels in 9 rows. |
-| gVisor, a sandbox per tenant, pause and cancel, fair sharing of the model limit, a durable store | Design only | [DESIGN.md](DESIGN.md) describes them. None is built. |
+| gVisor sandboxes, the egress proxy, pause and cancel, fair sharing of the model limit, keys per tenant, audited arguments, a durable store | Design only | [DESIGN.md](DESIGN.md) describes them. None is built. |
 
 The model router sends a call to the primary until the primary has served `MODELROUTER_PRIMARY_TOKENS_PER_MINUTE` tokens in a rolling minute, which is 60000 in the sample config. After that, calls go to the secondary. A primary that fails with a rate limit or an outage also fails over.
 
@@ -215,6 +219,11 @@ The swarm in this repository is 100 refunds, with 8 at a time and a primary limi
 ### Other gaps
 
 - The sandbox is narrower than the brief. Every argv is fixed, and the isolation is a hardened container on a shared kernel, shared across tenants.
+- A run has a time limit and an output limit but no memory limit of its own. A heavy jq filter can exhaust the shared `exec-cli` pod and disturb another tenant's run.
+- One provider key serves every tenant. It passes through `exec-egress` on each curl call, so a compromised `exec-egress` could read it.
+- The audit line names the tool but not its arguments, and it is written after the call runs. The arguments are kept only in the gateway's memory, so the audit cannot yet list the exact commands of an agent.
+- A rate limit on the secondary provider is final for that call. `RunAgent` retries after 1 and 2 seconds.
+- The agent waits 120 seconds per call and the router allows 60 per provider, so a hung primary and a slow secondary can reach the agent's limit.
 - The cluster has one node, so a real node loss is untested. The durability suite kills pods.
 - The model limit is global. Fair sharing across tenants is not built.
 - The API has no endpoint to pause or cancel a refund.
@@ -225,4 +234,5 @@ The swarm in this repository is 100 refunds, with 8 at a time and a primary limi
 - The gateway slice, the agent runtime, the executors, the refund workflow, the demo, the safety suite and the durability suite are built and ran on a kind cluster. The demo passed in fake mode and in the default mode on live models.
 - Every panel of the Grafana dashboard returned data in the build session.
 - Two things have not been measured: the effect of the role specific agent prompts on how often a live refund fails, and the swarm of 100 users with 8 refunds at a time and a primary limit of 60000 tokens per minute. The swarm is the next thing to run.
-- The next thing to build is a durable store for grants, budgets and recorded steps, because a restart of durin is the failure this slice does not survive.
+- The next two things to build are weighted token shares per tenant and an `ask_human` tool that pauses an agent for a human reply. Neither is built.
+- The pause comes before a durable store because a human in the loop completes the business case and can be demonstrated. After it comes the durable store for grants, budgets and recorded steps. Until then a pause would not survive a restart of durin, so production needs both.
