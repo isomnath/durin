@@ -23,9 +23,9 @@ The slice is the tool call gateway. The property it claims is this: an agent pod
 
 ## Scope
 
-The candidate brief asks for an architecture proposal, a proof of concept with this README, and an AI usage log. It gives a budget of 6 to 8 hours. I spent about 11 hours end to end, with interruptions for on-call alerts. The extra time went mostly to testing, documentation and tuning the swarm mode configuration.
+The candidate brief asks for an architecture proposal, a proof of concept with this README, and an AI usage log.
 
-- The design is [DESIGN.md](DESIGN.md).
+- The design is [DESIGN.md](DESIGN.md). Its prose is at most 2000 words.
 - The AI usage log is [AI_LOG.md](AI_LOG.md).
 - The proof of concept is one vertical slice, the tool call gateway, with the agent runtime, the sandboxed executors and the refund workflow that it needs in order to be exercised end to end.
 - Kubernetes is part of the claim. The agent identity comes from a projected service account token, and the network boundary comes from Istio and NetworkPolicies. A local kind cluster was therefore the simplest option that still proves it.

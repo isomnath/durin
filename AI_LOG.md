@@ -54,7 +54,7 @@ The history is a set of logical commits, one chunk per area.
 
 1. **The Makefile plan.** The first plan let three agents edit one Makefile. I changed it to one root file that only includes `mk/*.mk`, with one owner for each fragment.
 2. **The fake model.** The build treated the scripted model as the normal path. I asked for a real router with two providers and a rate limit, and for the fake to be refused outside local and test.
-3. **The swarm settings.** The agent suggested changes to the settings. I did not take its values as given. I ran the swarm of 300 refunds by hand, read the results and tuned the settings from them. With a pool of 20000 tokens for each refund, 59 of 300 refunds failed at the cut-off after the payout, although a live refund used a median of only about 17000 tokens. A pool near the median therefore fails the refunds above it, and the pool is now 90000.
+3. **The swarm settings.** I set these from measurement and not from the values that the agent suggested. I ran the swarm of 300 refunds by hand, read the results and tuned the settings. With a pool of 20000 tokens for each refund, 59 of 300 refunds failed at the cut-off after the payout, although a live refund used a median of only about 17000 tokens. A pool near the median therefore fails the refunds above it, and the pool is now 90000.
 
 ## One place AI was clearly better than I would have been alone
 
